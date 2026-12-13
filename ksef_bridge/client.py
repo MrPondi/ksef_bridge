@@ -1,64 +1,70 @@
 """
-The client of KSeF's API 2.0 (the Ministry's open-api.json, https://github.com/CIRFMF/ksef-api), as far as
-the pull needs it: authentication with a KSeF token, the invoices' metadata, one invoice's XML.
+The client of KSeF's API 2.0 (the Ministry's open-api.json, https://github.com/CIRFMF/ksef-api), on the
+library ksef2 (https://github.com/stacking-hq/ksef2, pinned in pyproject.toml), as far as the pull needs it:
+authentication with a KSeF token, the invoices' metadata, one invoice's XML, a token's status.
 
-**Authentication** is by the KSeF token only, never a certificate: POST /auth/challenge, then
-POST /auth/ksef-token with `{token}|{the challenge's timestampMs}` encrypted RSA-OAEP (SHA-256) with the
-Ministry's `KsefTokenEncryption` key, poll the operation until it is done, and redeem it once for an access
-token and a refresh token, each with its `validUntil`. Both are kept in Redis (not the database, so a rolled
-back job keeps them) until shortly before they lapse; an access token that has lapsed is refreshed, and one
-that can't be is made again from the KSeF token.
+ksef2 makes the calls: the authentication (challenge, the token encrypted with the Ministry's key, polling,
+redeeming), refreshing the access token shortly before it lapses and once after a 401, sending a request
+again on 429 (after its Retry-After), 502 to 504 and a dropped connection, and reading KSeF's answers into
+its models.
+What stays the app's, around it:
 
-A request KSeF turns away as busy (429) is sent again after its `Retry-After`, as is one that fails (5xx) or
-whose connection drops, a few times within a time limit; a 429 that asks for longer raises KSeFRateLimited,
-for the next run. Failed requests, and all of them while the connection's Log All Requests is ticked, are kept
-as Integration Requests (service "KSeF") with `frappe.deferred_insert`, so a rolled-back job keeps its log. The
-KSeF token, the tokens KSeF gives and the invoices' XML are never kept in them.
+- **Its own httpx.Client**, through KSeFTransport: tests never reach KSeF (only live tests may, and never
+  PROD), and failed requests, and all of them while the connection's Log All Requests is ticked, are kept as
+  Integration Requests (service "KSeF") with `frappe.deferred_insert`, so a rolled-back job keeps its log. The
+  KSeF token, the tokens KSeF gives and the invoices' XML are never kept in them.
+- **The access and refresh tokens in Redis** (not the database, so a rolled back job keeps them), as ksef2's
+  resume state, until the refresh token lapses. A sign-in that KSeF no longer takes is made again from the
+  KSeF token, once.
+- **Its errors:** what ksef2 raises becomes a KSeFError, a KSeFAuthenticationError, or a KSeFRateLimited when
+  KSeF asks to wait longer than a run waits, for the next run.
+- **Dicts, not models:** the pull reads KSeF's answers as KSeF gives them (camelCase), through ksef2's raw
+  endpoints, which check them against the API's schema all the same.
+
+The hourly budget of queries and downloads is the pull's (pull.py), as ksef2 keeps none across processes.
 """
 
 import hashlib
-import random
 import traceback
-from base64 import b64decode, b64encode
-from datetime import UTC, datetime
-from itertools import count
-from time import monotonic, sleep
+from contextlib import contextmanager
+from time import monotonic, time
 from typing import Self
 
 import frappe
-import requests
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
+import httpx
+import ksef2
 from frappe import _
 from frappe.deferred_insert import deferred_insert
 from frappe.utils import cstr
-
-from ksef_bridge.utils import parse_ksef_datetime
+from ksef2.raw import spec
+from pydantic import ValidationError
 
 SERVICE = "KSeF"
 CONNECTION = "KSeF Connection"
-BASE_URLS = {
-	"DEMO": "https://api-demo.ksef.mf.gov.pl/v2/",
-	"PROD": "https://api.ksef.mf.gov.pl/v2/",
+# Never TEST: shared with every integrator, and not supported (CLAUDE.md)
+ENVIRONMENTS = {
+	"DEMO": ksef2.Environment.DEMO,
+	"PROD": ksef2.Environment.PRODUCTION,
 }
+BASE_URLS = {name: f"{environment.base_url}/" for name, environment in ENVIRONMENTS.items()}
 # Seconds KSeF has to answer
 TIMEOUT = 60
-MAX_RETRIES = 3
-# Seconds within which a request is sent again: in a job, and while a person waits
+# How often a request is sent, the first time included
+MAX_ATTEMPTS = 4
+# The longest Retry-After waited for: in a job, and while a person waits. Longer raises KSeFRateLimited
 RETRY_TIME_LIMIT = 120
 RETRY_TIME_LIMIT_IN_REQUEST = 10
-# How long to wait for an authentication to finish, polling once a second or so
+# How long to wait for an authentication to finish, and how often to ask
 AUTHENTICATION_TIME_LIMIT = 60
-# A token is taken as lapsed this many seconds before it does
+AUTHENTICATION_POLL_INTERVAL = 1
+# The tokens are kept no longer than the refresh token lasts, less this many seconds
 TOKEN_MARGIN = 60
-PUBLIC_KEYS_CACHE_SECONDS = 6 * 60 * 60
-# KSeF's error: the key the token was encrypted with is unknown or withdrawn
-UNKNOWN_KEY = 21470
 # The most of an answer an Integration Request keeps
 LOGGED_RESPONSE_LENGTH = 64 * 1024
 # Paths whose requests or answers hold a token
 SECRET_PATHS = ("auth/", "tokens")
+# What KSeF answers for a token's status it doesn't give (tokens/rev2 isn't everywhere yet)
+NO_TOKEN_STATUS = (403, 404, 405, 410)
 
 
 class KSeFError(Exception):
@@ -96,8 +102,12 @@ class KSeFClient:
 		ksef_token: str,
 		log_all_requests: bool = False,
 		connection: str | None = None,
+		transport: httpx.BaseTransport | None = None,
 	):
-		if environment not in BASE_URLS:
+		"""
+		`transport` stands in for the network: tests give an httpx.MockTransport
+		"""
+		if environment not in ENVIRONMENTS:
 			raise KSeFError(_("Unknown KSeF environment: {0}").format(environment))
 		self.environment = environment
 		self.base_url = BASE_URLS[environment]
@@ -105,8 +115,20 @@ class KSeFClient:
 		self.ksef_token = cstr(ksef_token).strip()
 		self.log_all_requests = bool(log_all_requests)
 		self.connection = connection
-		self.session = requests.Session()
-		self.session.headers["Accept"] = "application/json"
+		self.transport = KSeFTransport(self, transport)
+		self.ksef = ksef2.Client(
+			ENVIRONMENTS[environment],
+			http_client=httpx.Client(transport=self.transport, timeout=TIMEOUT),
+			transport_config=ksef2.TransportConfig(
+				retry=ksef2.RetryConfig(
+					max_attempts=MAX_ATTEMPTS,
+					initial_delay=1,
+					max_delay=8,
+					max_retry_after=RETRY_TIME_LIMIT_IN_REQUEST if frappe.request else RETRY_TIME_LIMIT,
+				),
+			),
+		)
+		self.session = None
 
 	@classmethod
 	def from_connection(cls, connection) -> Self:
@@ -134,401 +156,267 @@ class KSeFClient:
 
 	def query_metadata(self, filters: dict, page_offset: int = 0, page_size: int = 250) -> dict:
 		"""
-		One page of the metadata of the invoices that match the filters, oldest first
+		One page of the metadata of the invoices that match the filters, oldest first, as KSeF gives it
 		"""
-		response = self.call(
-			"POST",
-			"invoices/query/metadata",
-			params={"pageOffset": page_offset, "pageSize": page_size, "sortOrder": "Asc"},
-			json=filters,
-		)
-		body = self.read_json(response)
-		if not isinstance(body, dict) or not isinstance(body.get("invoices"), list):
-			raise KSeFError(
-				_("KSeF answered the query without its invoices: {0}").format(response.text[:500])
+		try:
+			body = spec.InvoiceQueryFilters.model_validate(filters)
+		except ValidationError as error:
+			raise KSeFError(_("The query's filters aren't KSeF's: {0}").format(error))
+		answer = self.call(
+			lambda session: session.raw.invoices.query_metadata(
+				body, pageOffset=page_offset, pageSize=page_size, sortOrder="Asc"
 			)
-		return body
+		)
+		return as_dict(answer)
 
 	def get_invoice(self, ksef_number: str) -> tuple[bytes, str | None]:
 		"""
 		An invoice's XML, as KSeF holds it, and the SHA-256 KSeF gives of it (Base64), if any
 		"""
-		response = self.call(
-			"GET", f"invoices/ksef/{ksef_number}", accept="application/xml", reference=("KSeF Invoice", None)
-		)
-		if not response.ok:
-			raise self.error(response)
-		if not response.content:
+		xml = self.call(lambda session: session.raw.invoices.download(ksef_number))
+		if not xml:
 			raise KSeFError(_("KSeF answered without the XML of {0}").format(ksef_number))
-		return response.content, response.headers.get("x-ms-meta-hash")
+		answer = self.transport.last_response
+		return xml, answer.headers.get("x-ms-meta-hash") if answer is not None else None
 
 	def get_token_status(self, reference_number: str) -> dict | None:
 		"""
 		What KSeF says of a KSeF token (its status, validFrom, validTo), or None when it says nothing
 		"""
-		response = self.call("GET", f"tokens/rev2/{reference_number}")
-		if response.status_code in (403, 404, 405, 410):
-			return None
-		body = self.read_json(response)
-		return body if isinstance(body, dict) else None
+		try:
+			answer = self.call(
+				lambda session: session.raw.tokens.token_status_rev2(reference_number=reference_number)
+			)
+		except KSeFError as error:
+			if error.status_code in NO_TOKEN_STATUS:
+				return None
+			raise
+		return as_dict(answer)
 
 	# Authentication
 
-	def call(self, method: str, path: str, **kwargs) -> requests.Response:
+	def call(self, operation):
 		"""
-		A request with the access token, made again if KSeF no longer takes the one kept
+		An operation of ksef2's authenticated client, `operation(session)`, signed in again once if KSeF no
+		longer takes the tokens kept
 		"""
-		response = self.request(method, path, bearer=self.get_access_token(), **kwargs)
-		if response.status_code == 401:
-			self.forget_tokens()
-			response = self.request(method, path, bearer=self.get_access_token(), **kwargs)
-		return response
+		with ksef_errors():
+			fresh = self.session is None and not self.resume()
+			if fresh:
+				self.sign_in()
+			try:
+				result = operation(self.session)
+			except ksef2.KSeFAuthError:
+				if fresh:
+					raise
+				self.forget_tokens()
+				self.sign_in()
+				result = operation(self.session)
+			self.keep_tokens()
+			return result
 
-	def get_access_token(self) -> str:
-		tokens = frappe.cache.get_value(self.cache_key) or {}
-		now = datetime.now(UTC).timestamp()
-		if tokens.get("access") and tokens.get("access_until", 0) - TOKEN_MARGIN > now:
-			return tokens["access"]
-		if tokens.get("refresh") and tokens.get("refresh_until", 0) - TOKEN_MARGIN > now:
-			response = self.request("POST", "auth/token/refresh", bearer=tokens["refresh"])
-			if response.ok:
-				access = self.read_json(response).get("accessToken") or {}
-				if access.get("token"):
-					tokens["access"] = access["token"]
-					tokens["access_until"] = get_timestamp(access.get("validUntil"))
-					self.keep_tokens(tokens)
-					return tokens["access"]
-		return self.authenticate()["access"]
-
-	def authenticate(self) -> dict:
+	def authenticate(self) -> None:
 		"""
 		Authenticate with the KSeF token, and keep the access and refresh tokens it gives
 		"""
+		with ksef_errors():
+			self.sign_in()
+
+	def sign_in(self) -> None:
 		if not self.ksef_token:
 			raise KSeFAuthenticationError(_("No KSeF token to authenticate with"))
-		for attempt in range(2):
-			challenge = self.read_json(self.request("POST", "auth/challenge"))
-			try:
-				timestamp = int(challenge["timestampMs"])
-				key, key_id = self.get_public_key("KsefTokenEncryption", reload=attempt > 0)
-				body = {
-					"challenge": challenge["challenge"],
-					"contextIdentifier": {"type": "Nip", "value": self.nip},
-					"encryptedToken": encrypt(key, f"{self.ksef_token}|{timestamp}".encode()),
-				}
-				if key_id:
-					# Without it, a request made as KSeF changes its keys fails
-					body["publicKeyId"] = key_id
-			except (KeyError, TypeError, ValueError) as error:
-				raise KSeFError(_("KSeF's challenge couldn't be read: {0}").format(error))
-			response = self.request("POST", "auth/ksef-token", json=body)
-			if response.status_code == 400 and UNKNOWN_KEY in describe_error(response)[1] and not attempt:
-				continue
-			started = self.read_json(response)
-			break
 		try:
-			reference_number = started["referenceNumber"]
-			authentication_token = started["authenticationToken"]["token"]
-		except (KeyError, TypeError):
-			raise KSeFError(_("KSeF didn't start the authentication: {0}").format(response.text[:500]))
+			self.session = self.ksef.authentication.with_token(
+				ksef_token=self.ksef_token,
+				nip=self.nip,
+				timeout=AUTHENTICATION_TIME_LIMIT,
+				poll_interval=AUTHENTICATION_POLL_INTERVAL,
+			)
+		except ksef2.KSeFAuthError as error:
+			# ksef2 says the status's description, not its details, which say why (an expired token)
+			raise KSeFAuthenticationError(
+				_("KSeF refused the authentication: {0}").format(self.last_status() or error),
+				error.status_code,
+			) from error
+		self.keep_tokens()
 
-		self.wait_for_authentication(reference_number, authentication_token)
-		redeemed = self.read_json(
-			self.request("POST", "auth/token/redeem", bearer=authentication_token, retry_on_error=False)
-		)
+	def resume(self) -> bool:
+		"""
+		Take up the tokens kept, if any: ksef2 refreshes the access token while the refresh token lasts
+		"""
+		state = frappe.cache.get_value(self.cache_key)
+		if not state:
+			return False
 		try:
-			tokens = {
-				"access": redeemed["accessToken"]["token"],
-				"access_until": get_timestamp(redeemed["accessToken"].get("validUntil")),
-				"refresh": redeemed["refreshToken"]["token"],
-				"refresh_until": get_timestamp(redeemed["refreshToken"].get("validUntil")),
-			}
-		except (KeyError, TypeError):
-			raise KSeFError(_("KSeF gave no tokens"))
-		self.keep_tokens(tokens)
-		return tokens
+			self.session = self.ksef.authentication.resume(state)
+		except ksef2.KSeFException:
+			self.forget_tokens()
+			return False
+		return True
 
-	def wait_for_authentication(self, reference_number: str, authentication_token: str) -> dict:
+	def last_status(self) -> str | None:
 		"""
-		Poll an authentication until KSeF says it is done, and raise when it failed
+		The code, description and details of the status in KSeF's last answer, if it has one
 		"""
-		started = monotonic()
-		path = f"auth/rev2/{reference_number}"
-		for attempt in count():
-			response = self.request("GET", path, bearer=authentication_token)
-			if response.status_code in (404, 405, 410) and "rev2" in path:
-				# Until KSeF has the new revision everywhere
-				path = f"auth/{reference_number}"
-				continue
-			body = self.read_json(response)
-			status = body.get("status") or {}
-			code = status.get("code")
-			if code == 200:
-				return body
-			if code != 100:
-				details = "; ".join(cstr(detail) for detail in status.get("details") or [])
-				raise KSeFAuthenticationError(
-					_("KSeF refused the authentication: {0} {1}").format(
-						code, " ".join(filter(None, (status.get("description"), details)))
-					),
-					code,
-				)
-			if monotonic() - started > AUTHENTICATION_TIME_LIMIT:
-				raise KSeFError(_("KSeF didn't finish the authentication in time"))
-			sleep(min(0.5 * (attempt + 1), 3))
-		raise AssertionError("unreachable")
+		answer = self.transport.last_response
+		try:
+			status = answer.json().get("status") if answer is not None else None
+		except ValueError, AttributeError:
+			return None
+		if not isinstance(status, dict) or not status.get("code"):
+			return None
+		details = "; ".join(cstr(detail) for detail in status.get("details") or [])
+		return " ".join(filter(None, (cstr(status["code"]), cstr(status.get("description")), details)))
 
 	@property
 	def cache_key(self) -> str:
 		token_hash = hashlib.sha256(self.ksef_token.encode()).hexdigest()[:16]
 		return f"ksef_bridge:tokens:{self.environment}:{self.nip}:{token_hash}"
 
-	def keep_tokens(self, tokens: dict) -> None:
-		lifetime = int(max(tokens.get("refresh_until", 0), tokens.get("access_until", 0)) - time_now())
+	def keep_tokens(self) -> None:
+		"""
+		Keep the session's tokens, as ksef2's resume state, while its refresh token lasts
+		"""
+		if self.session is None:
+			return
+		state = self.session.resume_state()
+		lifetime = int(state.refresh_token_valid_until.timestamp() - time()) - TOKEN_MARGIN
 		if lifetime > 0:
-			frappe.cache.set_value(self.cache_key, tokens, expires_in_sec=lifetime)
+			frappe.cache.set_value(self.cache_key, state.to_json(), expires_in_sec=lifetime)
 
 	def forget_tokens(self) -> None:
+		self.session = None
 		frappe.cache.delete_value(self.cache_key)
 
-	def get_public_key(self, usage: str, reload: bool = False) -> tuple:
-		"""
-		The Ministry's public key for this use (valid now, the latest to start), and its publicKeyId
-		"""
-		cache_key = f"ksef_bridge:public_keys:{self.environment}"
-		certificates = None if reload else frappe.cache.get_value(cache_key)
-		if not certificates:
-			certificates = self.read_json(self.request("GET", "security/public-key-certificates"))
-			if not isinstance(certificates, list):
-				raise KSeFError(_("KSeF gave no public keys"))
-			frappe.cache.set_value(cache_key, certificates, expires_in_sec=PUBLIC_KEYS_CACHE_SECONDS)
-		now = datetime.now(UTC)
-		usable = [
-			certificate
-			for certificate in certificates
-			if usage in (certificate.get("usage") or [])
-			and (parse_ksef_datetime(certificate.get("validFrom")) or now) <= now
-			and now <= (parse_ksef_datetime(certificate.get("validTo")) or now)
-		]
-		if not usable:
-			raise KSeFError(_("KSeF has no public key for {0}").format(usage))
-		latest = max(usable, key=lambda certificate: parse_ksef_datetime(certificate.get("validFrom")) or now)
-		public_key = x509.load_der_x509_certificate(b64decode(latest["certificate"])).public_key()
-		return public_key, latest.get("publicKeyId")
 
-	# Requests
+class KSeFTransport(httpx.BaseTransport):
+	"""
+	The way out to KSeF: refuses a test that didn't mock KSeF, and logs requests as Integration Requests
+	"""
 
-	def request(
-		self,
-		method: str,
-		path: str,
-		bearer: str | None = None,
-		params: dict | None = None,
-		json: dict | None = None,
-		accept: str = "application/json",
-		retry_on_error: bool = True,
-		reference: tuple[str | None, str | None] = (None, None),
-	) -> requests.Response:
-		url = self.base_url + path
+	def __init__(self, client: KSeFClient, transport: httpx.BaseTransport | None = None):
+		self.client = client
+		self.mocked = transport is not None
+		self.transport = transport or httpx.HTTPTransport(http2=True)
+		self.last_response: httpx.Response | None = None
+
+	def handle_request(self, request: httpx.Request) -> httpx.Response:
 		# Tests mock KSeF: one that forgot to must not reach it. Live tests (tests/live) may, never PROD
 		if frappe.in_test and frappe.flags.live_test:
-			if self.environment == "PROD":
-				raise KSeFError(f"Live tests must not call KSeF's PROD: {method} {url}")
-		elif frappe.in_test and getattr(self.session.request, "__func__", None) is requests.Session.request:
-			raise KSeFError(f"Tests must not call KSeF: {method} {url}")
-		headers = {"Accept": accept}
-		if bearer:
-			headers["Authorization"] = f"Bearer {bearer}"
+			if self.client.environment == "PROD":
+				raise KSeFError(f"Live tests must not call KSeF's PROD: {request.method} {request.url}")
+		elif frappe.in_test and not self.mocked:
+			raise KSeFError(f"Tests must not call KSeF: {request.method} {request.url}")
 		started = monotonic()
-		for attempt in count():
-			try:
-				response = self.session.request(
-					method, url, params=params, json=json, headers=headers, timeout=TIMEOUT
-				)
-			except requests.RequestException as error:
-				retry_in = get_retry_delay(attempt, started, error=error) if retry_on_error else None
-				self.log_request(method, path, json, error=traceback.format_exc(), retry_in=retry_in)
-				if retry_in is None:
-					raise KSeFError(_("KSeF couldn't be reached: {0}").format(error)) from error
-			else:
-				retry_in = get_retry_delay(attempt, started, response=response, retry_on_error=retry_on_error)
-				if self.log_all_requests or not response.ok:
-					self.log_request(
-						method, path, json, response=response, retry_in=retry_in, reference=reference
-					)
-				if retry_in is None:
-					if response.status_code == 429:
-						retry_after = parse_retry_after(response.headers.get("Retry-After"))
-						raise KSeFRateLimited(
-							_("KSeF asks to wait {0} seconds before asking again").format(
-								int(retry_after) if retry_after is not None else "?"
-							),
-							retry_after,
-						)
-					return response
-			sleep(retry_in)
-		raise AssertionError("unreachable")
-
-	def read_json(self, response: requests.Response):
-		if not response.ok:
-			raise self.error(response)
 		try:
-			return response.json()
-		except ValueError:
-			raise KSeFError(_("KSeF answered something that isn't JSON: {0}").format(response.text[:500]))
+			response = self.transport.handle_request(request)
+			response.read()
+		except httpx.HTTPError:
+			self.log(request, error=traceback.format_exc())
+			raise
+		self.last_response = response
+		if self.client.log_all_requests or response.status_code >= 400:
+			self.log(request, response, elapsed=monotonic() - started)
+		return response
 
-	def error(self, response: requests.Response) -> KSeFError:
-		message, codes = describe_error(response)
-		error_class = KSeFAuthenticationError if response.status_code in (401, 403) else KSeFError
-		return error_class(
-			_("KSeF answered {0}: {1}").format(response.status_code, message), response.status_code, codes
-		)
+	def close(self) -> None:
+		self.transport.close()
 
-	def log_request(
+	def log(
 		self,
-		method: str,
-		path: str,
-		data: dict | None,
-		response: requests.Response | None = None,
+		request: httpx.Request,
+		response: httpx.Response | None = None,
 		error: str | None = None,
-		retry_in: float | None = None,
-		reference: tuple[str | None, str | None] = (None, None),
+		elapsed: float | None = None,
 	) -> None:
 		"""
 		Keep a request as an Integration Request, without the tokens or an invoice's XML
 		"""
 		if frappe.in_test:
 			return
+		path = request.url.path.split("/v2/", 1)[-1]
 		secret = path.startswith(SECRET_PATHS)
-		failed = bool(error) or (response is not None and not response.ok)
-		if response is not None and not response.ok and not error:
-			error = f"{response.status_code} {response.reason or ''}".strip()
-		if retry_in is not None:
-			error = f"{error}\nSent again in {retry_in:.1f} s"
+		failed = bool(error) or (response is not None and response.status_code >= 400)
+		if response is not None and failed and not error:
+			error = f"{response.status_code} {response.reason_phrase or ''}".strip()
 		output = None
 		if response is not None:
-			if secret and response.ok:
+			if secret and not failed:
 				output = _("(holds a token: not kept)")
-			elif "xml" in (response.headers.get("Content-Type") or "") and response.ok:
+			elif "xml" in (response.headers.get("Content-Type") or "") and not failed:
 				output = _("(an invoice's XML, {0} bytes: kept with its KSeF Invoice)").format(
 					len(response.content or b"")
 				)
 			else:
 				output = response.text[:LOGGED_RESPONSE_LENGTH]
-		elapsed = f" ({response.elapsed.total_seconds():.2f} s)" if response is not None else ""
+		data = request.content.decode(errors="replace") if request.content else "{}"
+		took = f" ({elapsed:.2f} s)" if elapsed is not None else ""
+		query = f"?{request.url.query.decode()}" if request.url.query else ""
 		deferred_insert(
 			"Integration Request",
 			[
 				{
 					"integration_request_service": SERVICE,
-					"request_description": f"{method} {path}{elapsed}"[:140],
-					"url": self.base_url + path,
-					"data": _("(holds a token: not kept)") if secret and data else frappe.as_json(data or {}),
+					"request_description": f"{request.method} {path}{took}"[:140],
+					"url": self.client.base_url + path + query,
+					"data": _("(holds a token: not kept)") if secret and request.content else data,
 					"output": output,
 					"error": error,
 					"status": "Failed" if failed else "Completed",
-					"reference_doctype": reference[0] or (CONNECTION if self.connection else None),
-					"reference_docname": reference[1] or self.connection,
+					"reference_doctype": CONNECTION if self.client.connection else None,
+					"reference_docname": self.client.connection,
 				}
 			],
 		)
 
 
-def encrypt(public_key, data: bytes) -> str:
+@contextmanager
+def ksef_errors():
 	"""
-	Data encrypted RSA-OAEP with SHA-256 under a public key, in Base64
-	"""
-	encrypted = public_key.encrypt(
-		data, padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
-	)
-	return b64encode(encrypted).decode()
-
-
-def describe_error(response: requests.Response) -> tuple[str, tuple]:
-	"""
-	The error KSeF gives in its answer, and its error codes. KSeF answers an ExceptionResponse, a status (429),
-	or Problem Details.
+	ksef2's errors as the app's: KSeFRateLimited, KSeFAuthenticationError or KSeFError
 	"""
 	try:
-		body = response.json()
-	except ValueError:
-		return (response.text[:500] or response.reason or ""), ()
-	if not isinstance(body, dict):
-		return response.text[:500], ()
-	exception = body.get("exception")
-	if isinstance(exception, dict) and exception.get("exceptionDetailList"):
-		messages, codes = [], []
-		for detail in exception["exceptionDetailList"]:
-			codes.append(detail.get("exceptionCode"))
-			text = " ".join(
-				filter(
-					None,
-					(
-						f"{detail.get('exceptionCode')}:",
-						cstr(detail.get("exceptionDescription")),
-						"; ".join(cstr(item) for item in detail.get("details") or []),
-					),
-				)
-			)
-			messages.append(text)
-		return " | ".join(messages)[:1000], tuple(codes)
-	status = body.get("status")
-	if isinstance(status, dict):
-		details = "; ".join(cstr(item) for item in status.get("details") or [])
-		return " ".join(filter(None, (cstr(status.get("description")), details)))[:1000], ()
-	if body.get("title") or body.get("detail"):
-		return " ".join(filter(None, (cstr(body.get("title")), cstr(body.get("detail")))))[:1000], ()
-	return response.text[:500], ()
+		yield
+	except KSeFError:
+		raise
+	except ksef2.KSeFRateLimitError as error:
+		raise KSeFRateLimited(
+			_("KSeF asks to wait {0} seconds before asking again").format(
+				int(error.retry_after) if error.retry_after is not None else "?"
+			),
+			error.retry_after,
+		) from error
+	except (ksef2.KSeFAuthError, ksef2.KSeFPermissionDeniedError) as error:
+		raise KSeFAuthenticationError(describe(error), error.status_code, codes(error)) from error
+	except ksef2.KSeFApiError as error:
+		raise KSeFError(describe(error), error.status_code, codes(error)) from error
+	except ksef2.KSeFTransportError as error:
+		raise KSeFError(
+			_("KSeF couldn't be reached: {0}").format(error.cause_message or error.cause_type or error)
+		) from error
+	except ksef2.KSeFPollingTimeoutError as error:
+		raise KSeFError(_("KSeF didn't finish the authentication in time")) from error
+	except ksef2.KSeFResponseValidationError as error:
+		raise KSeFError(_("KSeF answered something the client can't read: {0}").format(error)) from error
+	except ksef2.KSeFException as error:
+		raise KSeFError(str(error)) from error
 
 
-def get_retry_delay(
-	attempt: int, started: float, response=None, error=None, retry_on_error: bool = True
-) -> float | None:
+def describe(error: ksef2.KSeFApiError) -> str:
 	"""
-	How many seconds to wait before sending a request again, or None to keep what it got.
-
-	A request is sent again when KSeF turned it away as busy (429), and, unless `retry_on_error` is off (as for
-	redeeming an authentication, which works once only), when it failed (5xx) or its connection dropped. It
-	waits 1, 2 and 4 seconds, a little longer at random, or the Retry-After KSeF asks for when that is longer,
-	at most MAX_RETRIES times and only while the next try starts within the time limit. A timeout isn't sent
-	again, and neither is an SSL error.
+	What KSeF answered, as ksef2 says it (the request, the HTTP status, KSeF's code, its description and
+	details), without ksef2's hint or the trace ID
 	"""
-	if attempt >= MAX_RETRIES:
-		return None
-	retry_after = None
-	if response is not None:
-		if response.status_code == 429:
-			retry_after = parse_retry_after(response.headers.get("Retry-After"))
-		elif response.status_code < 500 or not retry_on_error:
-			return None
-	elif (
-		not retry_on_error
-		or not isinstance(error, requests.exceptions.ConnectionError)
-		or isinstance(error, requests.exceptions.SSLError | requests.exceptions.Timeout)
-	):
-		return None
-	delay = max(2**attempt * random.uniform(1, 1.5), retry_after or 0)
-	time_limit = RETRY_TIME_LIMIT_IN_REQUEST if frappe.request else RETRY_TIME_LIMIT
-	if monotonic() - started + delay > time_limit:
-		return None
-	return delay
+	lines = [line.strip() for line in str(error).splitlines()]
+	return " ".join(line for line in lines if line and not line.startswith(("Hint:", "Trace ID:")))
 
 
-def parse_retry_after(value) -> float | None:
+def codes(error: ksef2.KSeFApiError) -> tuple:
+	return (error.ksef_code,) if error.ksef_code is not None else ()
+
+
+def as_dict(model) -> dict:
 	"""
-	The seconds a Retry-After header asks to wait
+	One of ksef2's raw models as KSeF gives it: camelCase, without what it left out
 	"""
-	value = cstr(value).strip()
-	try:
-		return max(0.0, float(value))
-	except ValueError:
-		return None
-
-
-def get_timestamp(value) -> float:
-	moment = parse_ksef_datetime(value)
-	return moment.timestamp() if moment else time_now() + 600
-
-
-def time_now() -> float:
-	return datetime.now(UTC).timestamp()
+	return model.model_dump(mode="json", by_alias=True, exclude_none=True)

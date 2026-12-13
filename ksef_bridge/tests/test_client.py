@@ -1,41 +1,30 @@
+import json
 from base64 import b64decode, b64encode
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import frappe
-import requests
+import httpx
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 from frappe.tests import IntegrationTestCase
 
-from ksef_bridge.client import (
-	BASE_URLS,
-	KSeFAuthenticationError,
-	KSeFClient,
-	KSeFError,
-	KSeFRateLimited,
-	describe_error,
-)
+from ksef_bridge.client import KSeFAuthenticationError, KSeFClient, KSeFError, KSeFRateLimited
 from ksef_bridge.tests.fixtures import BUYER_NIP, make_token
 
 TOKEN = make_token()
-
-
-def answer(status_code=200, body=None, text=None, headers=None, content=None):
-	response = MagicMock(spec=requests.Response)
-	response.status_code = status_code
-	response.ok = status_code < 400
-	response.reason = ""
-	response.headers = headers or {}
-	response.content = content if content is not None else b""
-	response.text = text if text is not None else frappe.as_json(body)
-	if text is not None or content is not None:
-		response.json.side_effect = ValueError("not JSON")
-	else:
-		response.json.return_value = body
-	return response
+DATA = frappe.get_app_path("ksef_bridge", "tests", "data")
+FILTERS = {
+	"subjectType": "Subject2",
+	"dateRange": {
+		"dateType": "PermanentStorage",
+		"from": "2026-12-01T00:00:00.000Z",
+		"to": "2026-12-13T00:00:00.000Z",
+		"restrictToPermanentStorageHwmDate": True,
+	},
+}
 
 
 def make_key():
@@ -60,48 +49,74 @@ def make_key():
 
 
 KEY, CERTIFICATE = make_key()
-LATER = (datetime.now(UTC) + timedelta(minutes=15)).isoformat()
-MUCH_LATER = (datetime.now(UTC) + timedelta(days=7)).isoformat()
+NOW = datetime.now(UTC)
+LATER = (NOW + timedelta(minutes=15)).isoformat()
+MUCH_LATER = (NOW + timedelta(days=7)).isoformat()
 PUBLIC_KEYS = [
 	{
 		"certificate": CERTIFICATE,
 		"publicKeyId": "k" * 44,
-		"usage": ["KsefTokenEncryption"],
-		"validFrom": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
-		"validTo": (datetime.now(UTC) + timedelta(days=30)).isoformat(),
-	},
-	{
-		"certificate": "not used",
-		"usage": ["SymmetricKeyEncryption"],
-		"validFrom": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
-		"validTo": (datetime.now(UTC) + timedelta(days=30)).isoformat(),
-	},
+		"usage": [usage],
+		"validFrom": (NOW - timedelta(days=1)).isoformat(),
+		"validTo": (NOW + timedelta(days=30)).isoformat(),
+	}
+	for usage in ("KsefTokenEncryption", "SymmetricKeyEncryption")
 ]
 
 
-def authentication_answers(status_code=200):
+def answer(status_code=200, body=None, content=None, headers=None):
+	if content is not None:
+		return httpx.Response(status_code, content=content, headers=headers)
+	return httpx.Response(status_code, json=body if body is not None else {}, headers=headers)
+
+
+def ksef_exception(code, description, *details):
+	"""
+	An error as KSeF answers it in its old format
+	"""
+	return {
+		"exception": {
+			"exceptionDetailList": [
+				{"exceptionCode": code, "exceptionDescription": description, "details": list(details)}
+			]
+		}
+	}
+
+
+def status(code, description="Done", details=()):
+	return answer(
+		body={
+			"startDate": NOW.isoformat(),
+			"authenticationMethodInfo": {
+				"category": {"code": "Token", "rawCode": "Token", "displayName": "Token"},
+				"code": "Token",
+				"displayName": "Token KSeF",
+			},
+			"status": {"code": code, "description": description, "details": list(details)},
+		}
+	)
+
+
+def authentication_answers(code=200):
 	"""
 	KSeF's answers to an authentication with a KSeF token, in order
 	"""
 	return [
-		answer(
-			body={"challenge": "c" * 36, "timestamp": "2026-12-13T12:00:00Z", "timestampMs": 1797163200000}
-		),
 		answer(body=PUBLIC_KEYS),
+		answer(
+			body={
+				"challenge": "c" * 36,
+				"timestamp": "2026-12-13T12:00:00Z",
+				"timestampMs": 1797163200000,
+				"clientIp": "127.0.0.1",
+			}
+		),
 		answer(
 			202,
 			{"referenceNumber": "r" * 36, "authenticationToken": {"token": "auth-jwt", "validUntil": LATER}},
 		),
-		answer(body={"status": {"code": 100, "description": "W toku"}}),
-		answer(
-			body={
-				"status": {
-					"code": status_code,
-					"description": "Done",
-					"details": ["Token poza okresem ważności"],
-				}
-			}
-		),
+		status(100, "W toku"),
+		status(code, "Done", ["Token poza okresem ważności"] if code != 200 else []),
 		answer(
 			body={
 				"accessToken": {"token": "access-jwt", "validUntil": LATER},
@@ -111,39 +126,71 @@ def authentication_answers(status_code=200):
 	]
 
 
-class ClientTestCase(IntegrationTestCase):
-	def setUp(self):
-		self.client = KSeFClient("DEMO", BUYER_NIP, TOKEN)
-		self.client.forget_tokens()
-		frappe.cache.delete_value("ksef_bridge:public_keys:DEMO")
-		patcher = patch.object(self.client.session, "request")
-		self.request = patcher.start()
-		self.addCleanup(patcher.stop)
-		for name in ("ksef_bridge.client.sleep",):
-			sleeper = patch(name)
-			sleeper.start()
-			self.addCleanup(sleeper.stop)
-		self.addCleanup(self.client.forget_tokens)
+def no_invoices():
+	return answer(body={"invoices": [], "hasMore": False, "isTruncated": False})
+
+
+def resume_state(access_until=LATER, access="access-jwt"):
+	return json.dumps(
+		{
+			"format_version": "1",
+			"access_token": access,
+			"access_token_valid_until": access_until,
+			"refresh_token": "refresh-jwt",
+			"refresh_token_valid_until": MUCH_LATER,
+		}
+	)
+
+
+class FakeKSeF:
+	"""
+	KSeF, answering each request with the next answer, and keeping the requests
+	"""
+
+	def __init__(self):
+		self.answers = []
+		self.requests = []
+
+	def __call__(self, request: httpx.Request):
+		self.requests.append(request)
+		if not self.answers:
+			raise AssertionError(f"No answer left for {request.method} {request.url.path}")
+		next_answer = self.answers.pop(0)
+		if isinstance(next_answer, Exception):
+			raise next_answer
+		return next_answer
 
 	def calls(self):
-		return [
-			(call.args[0], call.args[1].removeprefix(BASE_URLS["DEMO"]))
-			for call in self.request.call_args_list
-		]
+		return [(request.method, request.url.path.removeprefix("/v2/")) for request in self.requests]
+
+
+class ClientTestCase(IntegrationTestCase):
+	def setUp(self):
+		self.ksef = FakeKSeF()
+		self.client = self.make_client()
+		self.client.forget_tokens()
+		self.addCleanup(self.client.forget_tokens)
+		# ksef2 waits with time.sleep, between retries and polls
+		sleeper = patch("time.sleep")
+		self.sleep = sleeper.start()
+		self.addCleanup(sleeper.stop)
+
+	def make_client(self, token=TOKEN):
+		return KSeFClient("DEMO", BUYER_NIP, token, transport=httpx.MockTransport(self.ksef))
+
+	def bearer(self, index):
+		return self.ksef.requests[index].headers.get("Authorization")
 
 
 class TestAuthentication(ClientTestCase):
 	def test_it_authenticates_with_the_encrypted_token_and_keeps_the_tokens(self):
-		self.request.side_effect = [
-			*authentication_answers(),
-			answer(body={"invoices": [], "hasMore": False}),
-		]
-		self.client.query_metadata({"subjectType": "Subject2"})
+		self.ksef.answers = [*authentication_answers(), no_invoices()]
+		self.client.query_metadata(FILTERS)
 		self.assertEqual(
-			self.calls(),
+			self.ksef.calls(),
 			[
-				("POST", "auth/challenge"),
 				("GET", "security/public-key-certificates"),
+				("POST", "auth/challenge"),
 				("POST", "auth/ksef-token"),
 				("GET", f"auth/rev2/{'r' * 36}"),
 				("GET", f"auth/rev2/{'r' * 36}"),
@@ -151,7 +198,7 @@ class TestAuthentication(ClientTestCase):
 				("POST", "invoices/query/metadata"),
 			],
 		)
-		body = self.request.call_args_list[2].kwargs["json"]
+		body = json.loads(self.ksef.requests[2].content)
 		self.assertEqual(body["contextIdentifier"], {"type": "Nip", "value": BUYER_NIP})
 		self.assertEqual(body["publicKeyId"], "k" * 44)
 		decrypted = KEY.decrypt(
@@ -159,147 +206,147 @@ class TestAuthentication(ClientTestCase):
 			padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None),
 		)
 		self.assertEqual(decrypted.decode(), f"{TOKEN}|1797163200000")
-		self.assertEqual(self.request.call_args_list[3].kwargs["headers"]["Authorization"], "Bearer auth-jwt")
-		self.assertEqual(
-			self.request.call_args_list[6].kwargs["headers"]["Authorization"], "Bearer access-jwt"
-		)
+		self.assertEqual(self.bearer(3), "Bearer auth-jwt")
+		self.assertEqual(self.bearer(6), "Bearer access-jwt")
 
-		# The next call takes the kept access token
-		self.request.side_effect = [answer(body={"invoices": [], "hasMore": False})]
-		self.request.reset_mock()
-		self.client.query_metadata({"subjectType": "Subject2"})
-		self.assertEqual(self.calls(), [("POST", "invoices/query/metadata")])
+		# Another client, as the next job is, takes the kept tokens from Redis
+		self.ksef.answers, self.ksef.requests = [no_invoices()], []
+		self.make_client().query_metadata(FILTERS)
+		self.assertEqual(self.ksef.calls(), [("POST", "invoices/query/metadata")])
+		self.assertEqual(self.bearer(0), "Bearer access-jwt")
 
 	def test_a_lapsed_access_token_is_refreshed(self):
 		frappe.cache.set_value(
-			self.client.cache_key,
-			{"access": "old", "access_until": 0, "refresh": "refresh-jwt", "refresh_until": 9e12},
+			self.client.cache_key, resume_state(access_until=NOW.isoformat(), access="old")
 		)
-		self.request.side_effect = [
+		self.ksef.answers = [
 			answer(body={"accessToken": {"token": "new-access", "validUntil": LATER}}),
-			answer(body={"invoices": [], "hasMore": False}),
+			no_invoices(),
 		]
-		self.client.query_metadata({})
-		self.assertEqual(self.calls(), [("POST", "auth/token/refresh"), ("POST", "invoices/query/metadata")])
+		self.client.query_metadata(FILTERS)
 		self.assertEqual(
-			self.request.call_args_list[0].kwargs["headers"]["Authorization"], "Bearer refresh-jwt"
+			self.ksef.calls(), [("POST", "auth/token/refresh"), ("POST", "invoices/query/metadata")]
 		)
-		self.assertEqual(
-			self.request.call_args_list[1].kwargs["headers"]["Authorization"], "Bearer new-access"
-		)
+		self.assertEqual(self.bearer(0), "Bearer refresh-jwt")
+		self.assertEqual(self.bearer(1), "Bearer new-access")
+		# The refreshed token is kept for the next job
+		self.assertIn("new-access", frappe.cache.get_value(self.client.cache_key))
 
-	def test_an_access_token_ksef_no_longer_takes_is_made_again(self):
-		frappe.cache.set_value(self.client.cache_key, {"access": "revoked", "access_until": 9e12})
-		self.request.side_effect = [
-			answer(401, {}),
+	def test_tokens_ksef_no_longer_takes_are_made_again(self):
+		frappe.cache.set_value(self.client.cache_key, resume_state(access="revoked"))
+		self.ksef.answers = [
+			answer(401, {"title": "Unauthorized", "status": 401}),
+			answer(401, {"title": "Unauthorized", "status": 401}),
 			*authentication_answers(),
-			answer(body={"invoices": [], "hasMore": False}),
+			no_invoices(),
 		]
-		self.client.query_metadata({})
+		self.client.query_metadata(FILTERS)
 		self.assertEqual(
-			self.request.call_args_list[-1].kwargs["headers"]["Authorization"], "Bearer access-jwt"
+			self.ksef.calls()[:2], [("POST", "invoices/query/metadata"), ("POST", "auth/token/refresh")]
 		)
+		self.assertEqual(self.ksef.calls()[-1], ("POST", "invoices/query/metadata"))
+		self.assertEqual(self.bearer(-1), "Bearer access-jwt")
 
 	def test_a_refused_token_says_why(self):
-		self.request.side_effect = authentication_answers(450)
+		self.ksef.answers = authentication_answers(450)
 		with self.assertRaisesRegex(KSeFAuthenticationError, "450.*Token poza okresem ważności"):
 			self.client.authenticate()
 
-	def test_the_old_status_path_is_asked_where_rev2_is_missing(self):
-		answers = authentication_answers()
-		answers.insert(3, answer(404, {}))
-		self.request.side_effect = answers
-		self.client.authenticate()
-		self.assertIn(("GET", f"auth/{'r' * 36}"), self.calls())
-
-	def test_an_unknown_key_is_read_again_once(self):
-		unknown = answer(
-			400,
-			{
-				"exception": {
-					"exceptionDetailList": [
-						{"exceptionCode": 21470, "exceptionDescription": "Klucz nieznany"}
-					]
-				}
-			},
-		)
-		answers = authentication_answers()
-		self.request.side_effect = [
-			answers[0],
-			answers[1],
-			unknown,
-			answers[0],
-			answer(body=PUBLIC_KEYS),
-			*answers[2:],
-		]
-		self.client.authenticate()
-		self.assertEqual(self.calls().count(("GET", "security/public-key-certificates")), 2)
-
 	def test_no_token_no_authentication(self):
-		self.assertRaises(KSeFAuthenticationError, KSeFClient("DEMO", BUYER_NIP, "").authenticate)
+		self.assertRaises(KSeFAuthenticationError, self.make_client(token="").authenticate)
 
 
 class TestRequests(ClientTestCase):
 	def setUp(self):
 		super().setUp()
-		frappe.cache.set_value(self.client.cache_key, {"access": "access-jwt", "access_until": 9e12})
+		frappe.cache.set_value(self.client.cache_key, resume_state())
+
+	def test_the_metadata_is_as_ksef_gives_it(self):
+		with open(f"{DATA}/metadata.json") as file:
+			meta = json.load(file)["vat"]
+		self.ksef.answers = [
+			answer(
+				body={
+					"invoices": [meta],
+					"hasMore": False,
+					"isTruncated": False,
+					"permanentStorageHwmDate": "2026-12-13T12:30:00+00:00",
+				}
+			)
+		]
+		page = self.client.query_metadata(FILTERS, 250, 50)
+		invoice = page["invoices"][0]
+		for key in ("ksefNumber", "invoiceHash", "invoiceType", "grossAmount", "currency"):
+			self.assertEqual(invoice[key], meta[key])
+		self.assertEqual(invoice["seller"]["nip"], meta["seller"]["nip"])
+		self.assertTrue(invoice["permanentStorageDate"].startswith("2026-12-13T12:21:36.590301"))
+		self.assertTrue(page["permanentStorageHwmDate"].startswith("2026-12-13T12:30:00"))
+		request = self.ksef.requests[0]
+		self.assertEqual(
+			dict(request.url.params), {"pageOffset": "250", "pageSize": "50", "sortOrder": "Asc"}
+		)
+		self.assertEqual(json.loads(request.content)["dateRange"]["dateType"], "PermanentStorage")
 
 	def test_an_invoice_is_its_xml_and_hash(self):
-		self.request.return_value = answer(content=b"<Faktura/>", headers={"x-ms-meta-hash": "abc="})
+		self.ksef.answers = [
+			answer(
+				content=b"<Faktura/>", headers={"x-ms-meta-hash": "abc=", "Content-Type": "application/xml"}
+			)
+		]
 		self.assertEqual(self.client.get_invoice("123-20261213-ABC-DE"), (b"<Faktura/>", "abc="))
-		self.assertEqual(self.request.call_args.kwargs["headers"]["Accept"], "application/xml")
+		self.assertEqual(self.ksef.calls(), [("GET", "invoices/ksef/123-20261213-ABC-DE")])
 
 	def test_a_busy_or_failing_ksef_is_asked_again(self):
-		self.request.side_effect = [
+		self.ksef.answers = [
 			answer(503, {}),
-			answer(429, {}, headers={"Retry-After": "1"}),
-			requests.ConnectionError("dropped"),
-			answer(body={"invoices": [], "hasMore": False}),
+			answer(429, {"status": {"code": 429, "description": "Too Many"}}, headers={"Retry-After": "1"}),
+			httpx.ConnectError("dropped"),
+			no_invoices(),
 		]
-		self.assertEqual(self.client.query_metadata({})["invoices"], [])
-		self.assertEqual(self.request.call_count, 4)
+		self.assertEqual(self.client.query_metadata(FILTERS)["invoices"], [])
+		self.assertEqual(len(self.ksef.requests), 4)
+		self.sleep.assert_any_call(1.0)
 
 	def test_a_long_wait_is_left_to_the_next_run(self):
-		self.request.return_value = answer(429, {"status": {"code": 429}}, headers={"Retry-After": "3600"})
+		self.ksef.answers = [
+			answer(429, {"status": {"code": 429, "description": "Too Many"}}, headers={"Retry-After": "3600"})
+		]
 		with self.assertRaises(KSeFRateLimited) as raised:
-			self.client.query_metadata({})
+			self.client.query_metadata(FILTERS)
 		self.assertEqual(raised.exception.retry_after, 3600)
-		self.request.assert_called_once()
+		self.assertEqual(len(self.ksef.requests), 1)
 
 	def test_a_refused_request_carries_ksefs_reason(self):
-		self.request.return_value = answer(
-			400,
-			{
-				"exception": {
-					"exceptionDetailList": [
-						{
-							"exceptionCode": 21405,
-							"exceptionDescription": "Błąd walidacji",
-							"details": ["dateRange"],
-						}
-					]
-				}
-			},
-		)
-		with self.assertRaisesRegex(KSeFError, "21405: Błąd walidacji dateRange"):
-			self.client.query_metadata({})
-		self.request.assert_called_once()
+		self.ksef.answers = [answer(400, ksef_exception(21405, "Błąd walidacji", "dateRange"))]
+		with self.assertRaisesRegex(KSeFError, "21405.*Błąd walidacji.*dateRange") as raised:
+			self.client.query_metadata(FILTERS)
+		self.assertEqual(raised.exception.codes, (21405,))
+		self.assertEqual(len(self.ksef.requests), 1)
 
+	def test_filters_that_arent_ksefs_are_refused_before_asking(self):
+		with self.assertRaisesRegex(KSeFError, "filters"):
+			self.client.query_metadata({"subjectType": "Subject2"})
+		self.assertEqual(self.ksef.requests, [])
+
+	def test_a_token_status_ksef_doesnt_give_is_none(self):
+		self.ksef.answers = [answer(404, ksef_exception(21000, "Nie znaleziono"))]
+		self.assertIsNone(self.client.get_token_status("20261201-EC-0000000000-0000000000-00"))
+
+
+class TestGuard(IntegrationTestCase):
 	def test_tests_never_reach_ksef(self):
 		client = KSeFClient("DEMO", BUYER_NIP, TOKEN)
+		client.forget_tokens()
 		with self.assertRaisesRegex(KSeFError, "Tests must not call KSeF"):
-			client.request("POST", "auth/challenge")
+			client.authenticate()
 
+	def test_live_tests_never_reach_prod(self):
+		client = KSeFClient("PROD", BUYER_NIP, TOKEN)
+		client.forget_tokens()
+		frappe.flags.live_test = True
+		self.addCleanup(frappe.flags.pop, "live_test", None)
+		with self.assertRaisesRegex(KSeFError, "must not call KSeF's PROD"):
+			client.authenticate()
 
-class TestDescribeError(IntegrationTestCase):
-	def test_each_of_ksefs_error_formats(self):
-		self.assertEqual(
-			describe_error(
-				answer(429, {"status": {"code": 429, "description": "Too Many", "details": ["wait 30 s"]}})
-			),
-			("Too Many wait 30 s", ()),
-		)
-		self.assertEqual(describe_error(answer(400, {"title": "Bad", "detail": "no"})), ("Bad no", ()))
-		self.assertEqual(
-			describe_error(answer(502, text="<html>gateway</html>")), ("<html>gateway</html>", ())
-		)
+	def test_test_is_no_environment(self):
+		self.assertRaises(KSeFError, KSeFClient, "TEST", BUYER_NIP, TOKEN)

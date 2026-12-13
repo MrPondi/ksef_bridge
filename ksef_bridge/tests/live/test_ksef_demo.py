@@ -1,7 +1,7 @@
 """
-KSeF's DEMO environment, for real: the app's own client, Test Connection and pull, with a KSeF token of the
-company's on DEMO (pre-production, signed in to as PROD is, so its token is a secret). Read only: it sends
-nothing and drafts nothing, and what the pull stores is rolled back.
+KSeF's DEMO environment, for real: the app's client (ksef2 in its own httpx.Client), Test Connection and
+pull, with a KSeF token of the company's on DEMO (pre-production, signed in to as PROD is, so its token is
+a secret). Read only: it sends nothing and drafts nothing, and what the pull stores is rolled back.
 
 Secrets: KSEF_DEMO_NIP (the company's NIP) and KSEF_DEMO_TOKEN (a KSeF token with InvoiceRead, made on DEMO
 in the Ministry's taxpayer app; it expires, at most a year on).

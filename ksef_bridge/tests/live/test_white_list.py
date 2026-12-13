@@ -2,7 +2,7 @@
 The VAT white list (wl-api.mf.gov.pl), asked for real: public, without a key, so the switch alone runs it.
 """
 
-import requests
+import httpx
 from frappe.utils import today
 
 from ksef_bridge.tests.live import LiveTestCase
@@ -16,7 +16,7 @@ SEARCH_URL = "https://wl-api.mf.gov.pl/api/search/nip/{nip}"
 class TestWhiteList(LiveTestCase):
 	def test_an_account_of_the_payer_is_on_the_list(self):
 		# The search is limited to a few calls a day per address: one per run
-		response = requests.get(SEARCH_URL.format(nip=NIP), params={"date": today()}, timeout=TIMEOUT)
+		response = httpx.get(SEARCH_URL.format(nip=NIP), params={"date": today()}, timeout=TIMEOUT)
 		response.raise_for_status()
 		accounts = response.json()["result"]["subject"]["accountNumbers"]
 		self.assertTrue(accounts)

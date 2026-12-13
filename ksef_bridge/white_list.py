@@ -7,7 +7,7 @@ so an invoice's account is checked before it is paid.
 import re
 
 import frappe
-import requests
+import httpx
 from frappe.utils import cstr
 
 URL = "https://wl-api.mf.gov.pl/api/check/nip/{nip}/bank-account/{account}"
@@ -32,9 +32,9 @@ def is_account_on_white_list(nip: str, account: str, date: str) -> bool | None:
 	if frappe.in_test and not frappe.flags.live_test:
 		raise AssertionError("Tests must not call the VAT white list: only live tests (tests/live) may")
 	try:
-		response = requests.get(URL.format(nip=nip, account=account), params={"date": date}, timeout=TIMEOUT)
-		body = response.json() if response.ok else None
-	except (requests.RequestException, ValueError):
+		response = httpx.get(URL.format(nip=nip, account=account), params={"date": date}, timeout=TIMEOUT)
+		body = response.json() if response.is_success else None
+	except httpx.HTTPError, ValueError:
 		return None
 	assigned = ((body or {}).get("result") or {}).get("accountAssigned")
 	return {"TAK": True, "NIE": False}.get(assigned)
