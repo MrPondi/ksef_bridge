@@ -46,55 +46,15 @@ Not built until tested at length and agreed with the accountant.
 
 The company's invoices are sent to KSeF today by the finance program that has kept its books for a while. The company has been moving off it one feature at a time, and invoicing from ERPNext is the last: once ERPNext sends its own invoices to KSeF, that program is retired. So this phase is where the app is headed, not an extra; it is planned only because a mistake in it has legal weight. Until it is done, the old program keeps sending, and nothing here may send the same invoice a second time.
 
-### Fiscal receipts, before sending
+### Which invoices are sent
 
-Every sale to a buyer without a NIP is registered on the fiscal printer (a receipt) before its invoice exists in law. A consumer invoice is never issued without a receipt before it. Decided by the user:
-
-- **Which invoices.** Every Sales Invoice without the buyer's NIP is printed: no exceptions. A return or correction (`is_return`, a refund to zero included) never goes through the printer.
-- **Commercial invoices are untouched.** An invoice with the buyer's NIP is never printed, as a B2B sale is documented by its KSeF invoice. It is submitted the usual way and sent to KSeF with no fiscal step, check or wait.
-- **Drafts until printed.** Sales Invoices are made automatically, as drafts. One without a NIP stays a draft, `fiscal_status` Pending, until it is submitted. Nothing prints on its own, on save or on a schedule.
-- **Submitting prints.** Submitting a Pending invoice prints its receipt, and the invoice is submitted only if the receipt prints. Staff submit whenever they like, with the printer on:
-  - **one invoice** with the form's Submit;
-  - **many** with the list's Actions → Submit. Frappe submits fewer than 20 inside the request, and up to 500 in a background job (`short` queue, 1000 s timeout). Each invoice is committed on its own, and one that fails is rolled back alone while the rest carry on. Sales Invoice isn't `queue_in_background`, so `doc.submit()` runs this app's hooks directly.
-
-  There is no button of this app's own for printing.
-- **The Sales Invoice is the only record** (decided): its fiscal state is on the invoice itself, in no other doctype, as the invoice may not properly exist without its receipt. The fields are custom fields in `custom_fields.py`, read-only and no-copy:
-  - `fiscal_status`: Not Required (the buyer has a NIP, or a return), Pending, Printed, Uncertain or Failed;
-  - the receipt's number, the printer's unique number, when it was printed, and the last message, including the printer's error;
-  - the exchange with the printer at the last attempt, as the connector logged it (a long text field: the log is on the invoice too).
-- **How Submit prints, exactly once.** The printing happens inside the submit's own transaction, so a rollback must not lose a receipt that was printed:
-  - `before_submit` sets the posting date to today, so the invoice's dates are the receipt's. On a draft that is already Printed (below), it takes the receipt's date and number instead, and nothing prints.
-  - `on_submit` prints last, after ERPNext's own `on_submit` has made the GL and stock entries, so most failures happen before anything prints. Just before printing, it sets a marker in Redis (`frappe.cache`) that no DB rollback undoes.
-  - **The receipt prints:** its fields are written on the invoice in the same transaction. A `frappe.db.after_rollback` callback (Frappe 16: it runs after a full rollback, in a fresh transaction) is queued with them. If anything after the print fails, the rollback undoes the submit, and the callback writes the same fields onto the draft and commits. The invoice is then a draft with `fiscal_status` Printed. The next Submit doesn't print it again, and its lines and totals can no longer change. Both the form's Submit and the bulk loop roll back in full, not to a savepoint, so the callback runs.
-  - **The printer fails:** `on_submit` throws, and the submit rolls back. For Refused or Uncertain, the `after_rollback` callback writes the status and the printer's reason onto the draft. Offline changes nothing, as the invoice simply stays Pending.
-  - **The process is killed** between the print and the commit (a gunicorn or job timeout, a crash): no callback runs. The Redis marker is what's left, and the next Submit finds "printing began, no receipt on the invoice". The invoice becomes Uncertain, never printed again on a guess.
-  - The marker is cleared after the commit (`after_commit`). Redis outliving a few seconds is enough, as the marker only matters in that window.
-- **The printer being off is normal**, an info and not an error: "The fiscal printer is offline: the invoice was not submitted."
-  - The first Offline is remembered for a minute or two, so the rest of a bulk Submit fail at once rather than each waiting for a connection timeout.
-  - Frappe's bulk loop writes its own "Bulk action failed" Error Log for each invoice that fails. That can't be turned off without patching Frappe, so a bulk Submit with the printer off leaves one Error Log per invoice.
-- **One connection.** The printer takes one connection at a time, so every print takes one lock. A Submit that finds the printer busy waits a few seconds, then says so.
-- **The clock.** Before printing, check that the printer's clock agrees with the server's, as the invoice takes the receipt's date. A submit that runs past midnight between the two dates throws, and the next Submit uses the receipt's date.
-- **This app owns the rule and the state; a connector app talks to the printer.** `posnet_connector` (an app of its own, for the shop's Posnet Temo Online, below) implements the hook `ksef_fiscal_printer`. This app knows no printer, as it knows no supplier. With no connector installed, a Pending invoice can't be submitted.
-- **Where the printer is.** The old finance program does the printing today, through InsERT's Menedżer Urządzeń Zewnętrznych. ERPNext reaches the printer by IP, as it runs on the same network.
-- **The hook** takes one invoice at a time, as plain data: the lines (name, quantity, gross unit price, gross amount, VAT rate %, discount), the payments (Mode of Payment, amount), and the total. It answers with one of four outcomes:
-  - **Printed**, with the receipt's number and the printer's unique number;
-  - **Offline**: it couldn't connect, so nothing was sent;
-  - **Refused**: the printer rejected the receipt and cancelled it, with the printer's code and message, so nothing was printed;
-  - **Uncertain**: the connection was lost after the receipt began, and its outcome couldn't be read back.
-- **A dropped connection is retried; an unreachable printer isn't.**
-  - Before a receipt begins, a failed connection or an unanswered status query means Offline.
-  - Once a receipt has begun, the connector reconnects a few times within a minute and reads the outcome from the printer.
-  - Only if that fails is the invoice Uncertain. A person then settles it on the invoice (Mark as Printed with the receipt's number, or Back to Pending). It is never printed again on its own.
-- **Totals and names:**
-  - The receipt's gross total must equal the invoice's grand total to the grosz.
-  - The printer computes VAT per rate over the whole receipt, so its VAT may differ from ERPNext's by a grosz.
-  - Line names are the item's name, at most 40 characters, and stable: the printer refuses a name it sold before at another VAT rate.
-- **Then KSeF.** Once submitted, a consumer's invoice is sent to KSeF like any other (decided), with the buyer as `BrakID` (no identifier) in FA(3)'s `Podmiot2`.
-- **Tests** use a fake connector, so this app's tests never need a printer. They cover each path: a failure after the print, with the `after_rollback` callback; a killed process, with the marker; Offline in a bulk Submit.
-
-### posnet_connector
-
-The printer's side is the app [posnet_connector](https://github.com/MrPondi/posnet_connector) (on this bench, `../posnet_connector`): it implements `ksef_fiscal_printer` for the shop's Posnet Temo Online, over its POSNET protocol on TCP. Its ROADMAP.md holds the protocol as read so far and its plan. Change the hook's contract (above) in both apps together.
+- **Every submitted Sales Invoice, with or without the buyer's NIP** (decided), with no check of this app's. A consumer's invoice (no NIP) is submitted only once its fiscal receipt is printed, which is polish_payments' (below), so whatever is submitted may be sent. A consumer's goes with the buyer as `BrakID` (no identifier) in FA(3)'s `Podmiot2`.
+- **Fiscal receipts are polish_payments'** (decided): it makes the shop's Sales Invoices once an order is paid in full, keeps a consumer's as a draft, and prints its receipt when staff submit it, through posnet_connector, the printer's app (which depends on polish_payments). This app knows no printer and keeps no fiscal state. The plan, first written here, is in polish_payments' ROADMAP.md ("Invoices once an order is paid in full, and their fiscal receipts").
+- **The switch, per Company** (decided): "Send to KSeF", on the KSeF Connection. Until the old finance program is retired it is off: ERPNext's Sales Invoices are for the books, and customers still get the old program's.
+  - **Off:** nothing is sent to KSeF and nothing is emailed. Invoices are submitted as usual.
+  - **Off is off.** No cut-over date: the switch applies to the invoices submitted while it is on. An invoice submitted while it was off is never sent or emailed later.
+  - **It goes on after polish_payments' switch** ("consumer invoices as drafts, printed on submit") **and off before it**, so that while this app sends, no consumer invoice is submitted without its receipt. It refuses to be turned on while polish_payments' (one for the whole site) is off (a soft check, when polish_payments is installed: this app doesn't depend on it), and polish_payments' refuses to be turned off while this one is on for any company. polish_payments' ROADMAP.md has the four states.
+- **conduit's Order Import** makes and submits an invoice at payment today (`make_invoice`), a consumer's with no receipt. It must not invoice while polish_payments' switch is on (polish_payments' ROADMAP.md, Changes asked of woocommerce_conduit).
 
 ### Sending
 
@@ -102,7 +62,7 @@ The printer's side is the app [posnet_connector](https://github.com/MrPondi/posn
 - Sent in an online session (`POST /sessions/online`: the invoice AES-256 encrypted, the key encrypted with the Ministry's `SymmetricKeyEncryption` key), its KSeF number and the UPO (official receipt) kept on the Sales Invoice; refused ones kept with KSeF's reasons.
 - The printed invoice carries its KSeF number and the QR code ("KOD I") that verifies it; an invoice issued offline (offline24, a KSeF outage, an emergency) carries the second code ("KOD II", signed with a KSeF certificate) and is sent later.
 - Corrections, advance invoices (faktura zaliczkowa, polish_payments' "Advance invoice when paid") and their final invoice. Invoices to consumers (B2C) are sent too (decided), each once its receipt is printed and it is submitted.
-- The shop's invoices come from WooCommerce orders through conduit's Order Import: who issues the invoice, ERPNext or the shop, is the accountant's and the shop's question.
+- **Emailing the invoice to the customer** is this app's (decided), as only it has the KSeF number and the QR code: once KSeF has accepted it, and only while the switch is on.
 
 ## Later
 
@@ -115,7 +75,4 @@ The printer's side is the app [posnet_connector](https://github.com/MrPondi/posn
 - **A library for phase 4?** Phases 1 and 2 use the app's own client (decided). PyPI has community KSeF 2.0 clients (`ksef2`; `ksef-client`), which would save the sessions' encryption and the UPO: look at them again for sending. PyPI has a package named `ksef`: hence the app's name.
 - **Leaving the old finance program** (it sends the company's invoices to KSeF today; ERPNext's invoicing retires it, phase 4): which invoice types it issues (corrections, advances, B2C), its numbering series (ERPNext's must carry on without a gap or a clash), whether it also keeps the incoming invoices (so the pull runs beside it for a while and the two are compared), and what of its history is to be brought into ERPNext. Ask the accountant, with a cut-over date.
 - **Phase 2, for the accountant** (the user decided: a person picks each seller's Supplier and ticks it for import; a line without an Item is Needs Review; the posting date is when KSeF received the invoice): is that posting date right for the books? Should a line without an Item fall back to a default expense item per supplier? Draft only, or submitted for some suppliers? Corrections and advances: how are they booked?
-- **Fiscal receipts, for the accountant:**
-  - How soon after a sale (its payment) must the receipt be printed, when the printer is turned on only now and then? The daily report is due for each day with sales.
-  - Returns never go through the printer (decided): where is the register of returns kept, which lowers the printer's turnover?
 - **Phase 3:** which supplier (its NIP), which of its data, where in its invoices (`DodatkowyOpis`?), and what prestige_garden does with it. A real invoice of that supplier's from KSeF answers most of it.
