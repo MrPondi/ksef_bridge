@@ -1,5 +1,5 @@
 """
-The client of KSeF's API 2.0 (the Ministry's open-api.json, https://github.com/CIRFMF/ksef-docs), as far as
+The client of KSeF's API 2.0 (the Ministry's open-api.json, https://github.com/CIRFMF/ksef-api), as far as
 the pull needs it: authentication with a KSeF token, the invoices' metadata, one invoice's XML.
 
 **Authentication** is by the KSeF token only, never a certificate: POST /auth/challenge, then
