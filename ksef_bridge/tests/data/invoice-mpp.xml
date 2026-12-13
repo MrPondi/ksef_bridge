@@ -1,0 +1,116 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+  <Naglowek>
+    <KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+    <WariantFormularza>3</WariantFormularza>
+    <DataWytworzeniaFa>2026-12-13T12:21:34Z</DataWytworzeniaFa>
+    <SystemInfo>ksef_bridge devtools</SystemInfo>
+  </Naglowek>
+  <Podmiot1>
+    <DaneIdentyfikacyjne>
+      <NIP>7494126630</NIP>
+      <Nazwa>Testowa Hurtownia 7494126630 sp. z o.o.</Nazwa>
+    </DaneIdentyfikacyjne>
+    <Adres>
+      <KodKraju>PL</KodKraju>
+      <AdresL1>ul. Testowa 1</AdresL1>
+      <AdresL2>00-001 Warszawa</AdresL2>
+    </Adres>
+    <DaneKontaktowe>
+      <Email>faktury-7494126630@example.com</Email>
+    </DaneKontaktowe>
+  </Podmiot1>
+  <Podmiot2>
+    <DaneIdentyfikacyjne>
+      <NIP>9068434580</NIP>
+      <Nazwa>Testowa Firma 9068434580 sp. z o.o.</Nazwa>
+    </DaneIdentyfikacyjne>
+    <Adres>
+      <KodKraju>PL</KodKraju>
+      <AdresL1>ul. Przykładowa 2</AdresL1>
+      <AdresL2>00-002 Kraków</AdresL2>
+    </Adres>
+    <NrKlienta>K-34580</NrKlienta>
+    <JST>2</JST>
+    <GV>2</GV>
+  </Podmiot2>
+  <Fa>
+    <KodWaluty>PLN</KodWaluty>
+    <P_1>2026-12-13</P_1>
+    <P_1M>Warszawa</P_1M>
+    <P_2>FV/D40A2D/2</P_2>
+    <P_6>2026-12-13</P_6>
+    <P_13_1>80.00</P_13_1>
+    <P_14_1>18.40</P_14_1>
+    <P_13_2>31.00</P_13_2>
+    <P_14_2>2.48</P_14_2>
+    <P_15>131.88</P_15>
+    <Adnotacje>
+      <P_16>2</P_16>
+      <P_17>2</P_17>
+      <P_18>2</P_18>
+      <P_18A>1</P_18A>
+      <Zwolnienie>
+        <P_19N>1</P_19N>
+      </Zwolnienie>
+      <NoweSrodkiTransportu>
+        <P_22N>1</P_22N>
+      </NoweSrodkiTransportu>
+      <P_23>2</P_23>
+      <PMarzy>
+        <P_PMarzyN>1</P_PMarzyN>
+      </PMarzy>
+    </Adnotacje>
+    <RodzajFaktury>VAT</RodzajFaktury>
+    <DodatkowyOpis>
+      <Klucz>Numer zamówienia klienta</Klucz>
+      <Wartosc>ZAM/2026/D40A2D-2</Wartosc>
+    </DodatkowyOpis>
+    <DodatkowyOpis>
+      <Klucz>Magazyn wydania</Klucz>
+      <Wartosc>MAG-01</Wartosc>
+    </DodatkowyOpis>
+    <DodatkowyOpis>
+      <NrWiersza>1</NrWiersza>
+      <Klucz>Partia</Klucz>
+      <Wartosc>PD40A2D2</Wartosc>
+    </DodatkowyOpis>
+    <FaWiersz>
+      <NrWierszaFa>1</NrWierszaFa>
+      <P_7>Wąż ogrodowy 1/2 cala</P_7>
+      <Indeks>WAZ-ROS-12</Indeks>
+      <GTIN>5909051396979</GTIN>
+      <P_8A>mb</P_8A>
+      <P_8B>25</P_8B>
+      <P_9A>3.20</P_9A>
+      <P_11>80.00</P_11>
+      <P_12>23</P_12>
+    </FaWiersz>
+    <FaWiersz>
+      <NrWierszaFa>2</NrWierszaFa>
+      <P_7>Nasiona trawy sportowej 5 kg</P_7>
+      <Indeks>NAS-TRAW-5KG</Indeks>
+      <P_8A>kg</P_8A>
+      <P_8B>2.5</P_8B>
+      <P_9A>12.40</P_9A>
+      <P_11>31.00</P_11>
+      <P_12>8</P_12>
+    </FaWiersz>
+    <Platnosc>
+      <TerminPlatnosci>
+        <Termin>2026-12-27</Termin>
+      </TerminPlatnosci>
+      <FormaPlatnosci>6</FormaPlatnosci>
+      <RachunekBankowy>
+        <NrRB>29377418375518295963867004</NrRB>
+        <NazwaBanku>Bank Testowy S.A.</NazwaBanku>
+      </RachunekBankowy>
+    </Platnosc>
+    <WarunkiTransakcji>
+      <Zamowienia>
+        <DataZamowienia>2026-12-10</DataZamowienia>
+        <NrZamowienia>ZAM/2026/D40A2D-2</NrZamowienia>
+      </Zamowienia>
+    </WarunkiTransakcji>
+  </Fa>
+</Faktura>

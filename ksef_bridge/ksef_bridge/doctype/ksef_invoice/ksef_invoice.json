@@ -1,0 +1,483 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:ksef_number",
+ "creation": "2026-12-13 12:00:00.000000",
+ "default_print_format": "KSeF Invoice",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "ksef_number",
+  "status",
+  "status_reason",
+  "purchase_invoice",
+  "column_break_status",
+  "company",
+  "ksef_connection",
+  "form_code",
+  "invoice_section",
+  "invoice_number",
+  "invoice_type",
+  "issue_date",
+  "sale_date",
+  "column_break_invoice",
+  "acquisition_date",
+  "permanent_storage_date",
+  "parties_section",
+  "seller_nip",
+  "seller_name",
+  "seller_address",
+  "column_break_parties",
+  "buyer_nip",
+  "buyer_name",
+  "buyer_address",
+  "amounts_section",
+  "currency",
+  "exchange_rate",
+  "column_break_amounts",
+  "net_total",
+  "vat_total",
+  "grand_total",
+  "taxes_section",
+  "taxes",
+  "items_section",
+  "items",
+  "payment_section",
+  "due_date",
+  "payment_terms",
+  "payment_form",
+  "paid",
+  "payment_date",
+  "column_break_payment",
+  "bank_account",
+  "other_bank_accounts",
+  "bank_account_check",
+  "split_payment",
+  "references_section",
+  "order_numbers",
+  "corrected_ksef_number",
+  "corrected_invoice_number",
+  "column_break_references",
+  "correction_reason",
+  "extra_data_section",
+  "extra_data",
+  "xml_section",
+  "xml_file",
+  "column_break_xml",
+  "xml_hash"
+ ],
+ "fields": [
+  {
+   "bold": 1,
+   "fieldname": "ksef_number",
+   "fieldtype": "Data",
+   "label": "KSeF Number",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "default": "New",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "New\nPurchase Invoice Drafted\nLinked\nIgnored\nNeeds Review",
+   "read_only": 1
+  },
+  {
+   "depends_on": "status_reason",
+   "fieldname": "status_reason",
+   "fieldtype": "Small Text",
+   "label": "Reason",
+   "read_only": 1
+  },
+  {
+   "fieldname": "purchase_invoice",
+   "fieldtype": "Link",
+   "label": "Purchase Invoice",
+   "no_copy": 1,
+   "options": "Purchase Invoice",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_status",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Company",
+   "options": "Company",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ksef_connection",
+   "fieldtype": "Link",
+   "label": "KSeF Connection",
+   "options": "KSeF Connection",
+   "read_only": 1
+  },
+  {
+   "fieldname": "form_code",
+   "fieldtype": "Data",
+   "label": "Form",
+   "read_only": 1
+  },
+  {
+   "fieldname": "invoice_section",
+   "fieldtype": "Section Break",
+   "label": "Invoice"
+  },
+  {
+   "bold": 1,
+   "fieldname": "invoice_number",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Invoice Number",
+   "read_only": 1
+  },
+  {
+   "description": "VAT, KOR (correction), ZAL (advance), ROZ (settlement), UPR (simplified), KOR_ZAL, KOR_ROZ",
+   "fieldname": "invoice_type",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Invoice Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "issue_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Issue Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sale_date",
+   "fieldtype": "Date",
+   "label": "Sale Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_invoice",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "When KSeF gave the invoice its number: the day the company received it",
+   "fieldname": "acquisition_date",
+   "fieldtype": "Datetime",
+   "label": "Received in KSeF",
+   "read_only": 1
+  },
+  {
+   "fieldname": "permanent_storage_date",
+   "fieldtype": "Datetime",
+   "label": "Stored in KSeF",
+   "read_only": 1
+  },
+  {
+   "fieldname": "parties_section",
+   "fieldtype": "Section Break",
+   "label": "Seller and Buyer"
+  },
+  {
+   "fieldname": "seller_nip",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Seller NIP",
+   "read_only": 1
+  },
+  {
+   "fieldname": "seller_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Seller",
+   "read_only": 1
+  },
+  {
+   "fieldname": "seller_address",
+   "fieldtype": "Small Text",
+   "label": "Seller Address",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_parties",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "buyer_nip",
+   "fieldtype": "Data",
+   "label": "Buyer NIP",
+   "read_only": 1
+  },
+  {
+   "fieldname": "buyer_name",
+   "fieldtype": "Data",
+   "label": "Buyer",
+   "read_only": 1
+  },
+  {
+   "fieldname": "buyer_address",
+   "fieldtype": "Small Text",
+   "label": "Buyer Address",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amounts_section",
+   "fieldtype": "Section Break",
+   "label": "Amounts"
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "options": "Currency",
+   "read_only": 1
+  },
+  {
+   "description": "The rate the invoice gives for its VAT in PLN, if any",
+   "fieldname": "exchange_rate",
+   "fieldtype": "Float",
+   "label": "Exchange Rate",
+   "precision": "6",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_amounts",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "net_total",
+   "fieldtype": "Currency",
+   "label": "Net Total",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "vat_total",
+   "fieldtype": "Currency",
+   "label": "VAT",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "grand_total",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Gross Total",
+   "options": "currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "taxes_section",
+   "fieldtype": "Section Break",
+   "label": "VAT by Rate"
+  },
+  {
+   "fieldname": "taxes",
+   "fieldtype": "Table",
+   "label": "VAT by Rate",
+   "options": "KSeF Invoice Tax",
+   "read_only": 1
+  },
+  {
+   "description": "An Item is found by the seller's code (the Item's Supplier part number) or by GTIN. Pick it here for a line that has none; it is remembered for the seller's code.",
+   "fieldname": "items_section",
+   "fieldtype": "Section Break",
+   "label": "Lines"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Lines",
+   "options": "KSeF Invoice Item"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "payment_section",
+   "fieldtype": "Section Break",
+   "label": "Payment"
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "payment_terms",
+   "fieldtype": "Small Text",
+   "label": "Payment Terms",
+   "read_only": 1
+  },
+  {
+   "fieldname": "payment_form",
+   "fieldtype": "Data",
+   "label": "Payment Form",
+   "read_only": 1
+  },
+  {
+   "fieldname": "paid",
+   "fieldtype": "Check",
+   "label": "Paid Before Issue",
+   "read_only": 1
+  },
+  {
+   "fieldname": "payment_date",
+   "fieldtype": "Date",
+   "label": "Payment Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_payment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bank_account",
+   "fieldtype": "Data",
+   "label": "Bank Account",
+   "read_only": 1
+  },
+  {
+   "depends_on": "other_bank_accounts",
+   "fieldname": "other_bank_accounts",
+   "fieldtype": "Small Text",
+   "label": "Other Bank Accounts",
+   "read_only": 1
+  },
+  {
+   "depends_on": "bank_account_check",
+   "fieldname": "bank_account_check",
+   "fieldtype": "Small Text",
+   "label": "Bank Account Check",
+   "read_only": 1
+  },
+  {
+   "fieldname": "split_payment",
+   "fieldtype": "Check",
+   "label": "Split Payment (MPP)",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "references_section",
+   "fieldtype": "Section Break",
+   "label": "References"
+  },
+  {
+   "fieldname": "order_numbers",
+   "fieldtype": "Small Text",
+   "label": "Order Numbers",
+   "read_only": 1
+  },
+  {
+   "fieldname": "corrected_ksef_number",
+   "fieldtype": "Data",
+   "label": "Corrects KSeF Number",
+   "read_only": 1
+  },
+  {
+   "fieldname": "corrected_invoice_number",
+   "fieldtype": "Data",
+   "label": "Corrects Invoice Number",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_references",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "correction_reason",
+   "fieldtype": "Small Text",
+   "label": "Correction Reason",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "description": "The invoice's DodatkowyOpis pairs, as the seller wrote them",
+   "fieldname": "extra_data_section",
+   "fieldtype": "Section Break",
+   "label": "Additional Data"
+  },
+  {
+   "fieldname": "extra_data",
+   "fieldtype": "Table",
+   "label": "Additional Data",
+   "options": "KSeF Invoice Extra Data",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "xml_section",
+   "fieldtype": "Section Break",
+   "label": "XML"
+  },
+  {
+   "description": "The invoice as KSeF holds it, unchanged: the legal original",
+   "fieldname": "xml_file",
+   "fieldtype": "Attach",
+   "label": "XML",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_xml",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "xml_hash",
+   "fieldtype": "Data",
+   "label": "SHA-256",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-13 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "KSeF Bridge",
+ "name": "KSeF Invoice",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts User"
+  }
+ ],
+ "row_format": "Dynamic",
+ "search_fields": "invoice_number,seller_name,seller_nip",
+ "show_title_field_in_link": 0,
+ "sort_field": "permanent_storage_date",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "invoice_number",
+ "track_changes": 1
+}

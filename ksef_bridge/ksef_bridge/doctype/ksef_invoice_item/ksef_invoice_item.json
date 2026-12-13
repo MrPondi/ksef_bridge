@@ -1,0 +1,160 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-13 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "line_no",
+  "description",
+  "seller_code",
+  "gtin",
+  "item",
+  "column_break_item",
+  "qty",
+  "unit",
+  "net_rate",
+  "gross_rate",
+  "discount",
+  "net_amount",
+  "gross_amount",
+  "vat_rate",
+  "vat_amount",
+  "exchange_rate",
+  "before_correction"
+ ],
+ "fields": [
+  {
+   "columns": 1,
+   "fieldname": "line_no",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Line",
+   "read_only": 1
+  },
+  {
+   "columns": 3,
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Name",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "seller_code",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Seller's Code",
+   "read_only": 1
+  },
+  {
+   "fieldname": "gtin",
+   "fieldtype": "Data",
+   "label": "GTIN",
+   "read_only": 1
+  },
+  {
+   "columns": 2,
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Item",
+   "options": "Item"
+  },
+  {
+   "fieldname": "column_break_item",
+   "fieldtype": "Column Break"
+  },
+  {
+   "columns": 1,
+   "fieldname": "qty",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "Quantity",
+   "read_only": 1
+  },
+  {
+   "fieldname": "unit",
+   "fieldtype": "Data",
+   "label": "Unit",
+   "read_only": 1
+  },
+  {
+   "fieldname": "net_rate",
+   "fieldtype": "Float",
+   "label": "Net Unit Price",
+   "precision": "8",
+   "read_only": 1
+  },
+  {
+   "fieldname": "gross_rate",
+   "fieldtype": "Float",
+   "label": "Gross Unit Price",
+   "precision": "8",
+   "read_only": 1
+  },
+  {
+   "fieldname": "discount",
+   "fieldtype": "Float",
+   "label": "Discount",
+   "precision": "8",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "net_amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Net Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "gross_amount",
+   "fieldtype": "Currency",
+   "label": "Gross Amount",
+   "read_only": 1
+  },
+  {
+   "columns": 1,
+   "fieldname": "vat_rate",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "VAT Rate",
+   "read_only": 1
+  },
+  {
+   "fieldname": "vat_amount",
+   "fieldtype": "Currency",
+   "label": "VAT Amount",
+   "read_only": 1
+  },
+  {
+   "fieldname": "exchange_rate",
+   "fieldtype": "Float",
+   "label": "Exchange Rate",
+   "precision": "6",
+   "read_only": 1
+  },
+  {
+   "description": "In a correction, the line as it was before (StanPrzed)",
+   "fieldname": "before_correction",
+   "fieldtype": "Check",
+   "label": "Before Correction",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-13 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "KSeF Bridge",
+ "name": "KSeF Invoice Item",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

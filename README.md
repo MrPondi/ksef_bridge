@@ -2,7 +2,9 @@
 
 Brings the invoices your company receives in [KSeF](https://ksef.podatki.gov.pl/) (Krajowy System e-Faktur, Poland's National e-Invoice System) into ERPNext: each one as a record of what KSeF holds, with its original XML, and then as a draft Purchase Invoice for the accountant.
 
-> **Status:** nothing is built yet. [ROADMAP.md](ROADMAP.md) is the plan: incoming invoices first, draft Purchase Invoices next; sending your own invoices to KSeF is planned only.
+> **Status:** incoming invoices are pulled from KSeF every hour into KSeF Invoices, with their XML, and become draft Purchase Invoices for the suppliers you tick. Sending your own invoices to KSeF is planned only: see [ROADMAP.md](ROADMAP.md).
+
+To start, make a KSeF Connection for your Company: the environment, the NIP, a KSeF token with the `InvoiceRead` permission (made in the Ministry's taxpayer app; it lasts up to a year), the date to pull from, and your input VAT account. Test Connection checks the token. Each seller met in KSeF is added to the connection's Suppliers table: pick its Supplier and tick Import to have its invoices drafted.
 
 It needs ERPNext alone.
 

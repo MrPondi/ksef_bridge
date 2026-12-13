@@ -1,0 +1,268 @@
+"""
+The pull: the invoices KSeF holds with the company as the buyer (`Subject2`), stored as KSeF Invoices.
+
+Every hour (`hourly_long`), and now from the KSeF Connection's Fetch Now, a job per enabled connection asks
+`POST /invoices/query/metadata` by the date KSeF stored each invoice (`PermanentStorage`, oldest first), from
+where the last run ended (`synced_up_to`, at first `sync_from`), and downloads the XML of each invoice it
+hasn't got (`GET /invoices/ksef/{ksefNumber}`). A query covers at most WINDOW_DAYS, and is limited to KSeF's
+high-water mark (`restrictToPermanentStorageHwmDate`): before it, KSeF promises no invoice will be added, so
+the next window starts there without overlapping. Each invoice is committed once stored, and the KSeF number
+deduplicates, so a run again, or one that stopped half-way, is harmless.
+
+KSeF's limits are strict (`limity/limity-api.md`; TEST's are ten times PROD's): a run keeps an hourly budget
+of queries and downloads per environment and NIP in Redis, spaced apart, and stops when it is spent, for the
+next run to carry on from the last invoice stored. A run that fails stops there too, rolled back and logged.
+"""
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from time import sleep, time
+
+import frappe
+from frappe import _
+from frappe.utils import getdate, now_datetime, today
+
+from ksef_bridge.client import KSeFClient, KSeFError, KSeFRateLimited
+from ksef_bridge.store import store_invoice
+from ksef_bridge.utils import (
+	from_system_datetime,
+	parse_ksef_datetime,
+	to_ksef_datetime,
+	to_system_datetime,
+)
+
+CONNECTION = "KSeF Connection"
+WINDOW_DAYS = 90
+PAGE_SIZE = 250
+JOB_TIMEOUT = 1800
+
+
+@dataclass(frozen=True)
+class Limits:
+	queries_per_hour: int
+	downloads_per_hour: int
+	# Seconds between two requests of a kind, to keep under the per-minute limit (16 on PROD)
+	interval: float
+	downloads_per_run: int
+
+
+# Under KSeF's own: 20 queries and 64 downloads an hour on PROD and DEMO
+LIMITS = {
+	"PROD": Limits(18, 60, 4.0, 50),
+	"DEMO": Limits(18, 60, 4.0, 50),
+	"TEST": Limits(180, 600, 0.4, 200),
+}
+
+
+class BudgetSpent(Exception):
+	"""
+	The hour's requests of a kind are spent: the next run carries on
+	"""
+
+
+class InvoiceNotStored(Exception):
+	"""
+	An invoice couldn't be stored: the run stops before it
+	"""
+
+
+def pull_all() -> None:
+	"""
+	The hourly pull: a job for each enabled KSeF Connection
+	"""
+	for name in frappe.get_all(CONNECTION, filters={"enabled": 1}, pluck="name"):
+		enqueue_pull(name)
+
+
+def enqueue_pull(connection: str) -> None:
+	frappe.enqueue(
+		"ksef_bridge.pull.pull",
+		queue="long",
+		timeout=JOB_TIMEOUT,
+		job_id=f"ksef_bridge:pull:{connection}",
+		deduplicate=True,
+		enqueue_after_commit=True,
+		connection=connection,
+	)
+
+
+def pull(connection: str) -> str:
+	"""
+	Pull a KSeF Connection's invoices, and say how it went on the connection
+	"""
+	doc = frappe.get_doc(CONNECTION, connection)
+	if not doc.enabled:
+		return _("The KSeF Connection is disabled")
+	if doc.token_valid_to and getdate(doc.token_valid_to) < getdate(today()):
+		message = _("The KSeF token expired on {0}: paste a new one").format(
+			frappe.format(doc.token_valid_to, "Date")
+		)
+		set_pull_result(doc, message)
+		return message
+
+	puller = Puller(doc, KSeFClient.from_connection(doc))
+	try:
+		puller.run()
+		message = puller.describe()
+	except BudgetSpent as error:
+		message = puller.describe(str(error))
+	except KSeFRateLimited as error:
+		message = puller.describe(str(error))
+	except (KSeFError, InvoiceNotStored) as error:
+		rollback()
+		frappe.log_error(
+			title=_("KSeF pull of {0} stopped").format(connection),
+			reference_doctype=CONNECTION,
+			reference_name=connection,
+		)
+		message = puller.describe(str(error))
+	except Exception as error:
+		rollback()
+		frappe.log_error(
+			title=_("KSeF pull of {0} failed").format(connection),
+			reference_doctype=CONNECTION,
+			reference_name=connection,
+		)
+		message = puller.describe(repr(error))
+	set_pull_result(doc, message)
+	return message
+
+
+def get_now() -> datetime:
+	return datetime.now(UTC)
+
+
+def commit() -> None:
+	frappe.db.commit()
+
+
+def rollback() -> None:
+	frappe.db.rollback()
+
+
+def set_pull_result(doc, message: str) -> None:
+	frappe.db.set_value(
+		CONNECTION,
+		doc.name,
+		{"last_pull_on": now_datetime(), "last_pull_message": message},
+		update_modified=False,
+	)
+	commit()
+
+
+class Puller:
+	def __init__(self, connection, client: KSeFClient):
+		self.connection = connection
+		self.client = client
+		self.limits = LIMITS[connection.environment]
+		self.stored = 0
+		synced_up_to = from_system_datetime(connection.synced_up_to)
+		self.synced_up_to = synced_up_to.astimezone(UTC) if synced_up_to else None
+		self.start = self.synced_up_to or from_system_datetime(connection.sync_from).astimezone(UTC)
+
+	def run(self) -> None:
+		now = get_now()
+		start = self.start
+		while True:
+			window_end = start + timedelta(days=WINDOW_DAYS)
+			open_ended = window_end >= now
+			date_range = {
+				"dateType": "PermanentStorage",
+				"from": to_ksef_datetime(start),
+				"restrictToPermanentStorageHwmDate": True,
+			}
+			if not open_ended:
+				date_range["to"] = to_ksef_datetime(window_end)
+			filters = {"subjectType": "Subject2", "dateRange": date_range}
+
+			page_offset = 0
+			while True:
+				answer = self.query(filters, page_offset)
+				invoices = answer["invoices"]
+				for meta in invoices:
+					self.process(meta)
+				if not answer.get("hasMore") or not invoices:
+					break
+				if answer.get("isTruncated"):
+					# KSeF lists at most 10,000 for one set of filters: go on from the last one listed
+					last = parse_ksef_datetime(invoices[-1].get("permanentStorageDate"))
+					date_range["from"] = to_ksef_datetime(last) if last else date_range["from"]
+					page_offset = 0
+				else:
+					page_offset += 1
+
+			high_water_mark = parse_ksef_datetime(answer.get("permanentStorageHwmDate"))
+			if open_ended:
+				end = high_water_mark
+			else:
+				end = min(window_end, high_water_mark) if high_water_mark else window_end
+			if end:
+				self.checkpoint(end)
+			if open_ended or not end or end < window_end:
+				return
+			start = end
+
+	def query(self, filters: dict, page_offset: int) -> dict:
+		self.take("queries", self.limits.queries_per_hour)
+		return self.client.query_metadata(filters, page_offset, PAGE_SIZE)
+
+	def process(self, meta: dict) -> None:
+		ksef_number = meta.get("ksefNumber")
+		stored_at = parse_ksef_datetime(meta.get("permanentStorageDate"))
+		if ksef_number and not frappe.db.exists("KSeF Invoice", ksef_number):
+			if self.stored >= self.limits.downloads_per_run:
+				raise BudgetSpent(_("{0} invoices are the most one run downloads").format(self.stored))
+			self.take("downloads", self.limits.downloads_per_hour)
+			xml, ksef_hash = self.client.get_invoice(ksef_number)
+			frappe.db.savepoint("ksef_store_invoice")
+			try:
+				store_invoice(self.connection, meta, xml, ksef_hash)
+			except Exception as error:
+				frappe.db.rollback(save_point="ksef_store_invoice")
+				raise InvoiceNotStored(
+					_("The invoice {0} couldn't be stored: {1}").format(ksef_number, error)
+				) from error
+			self.stored += 1
+		if stored_at:
+			# Everything KSeF stored before it is in: a run again lists it again, and passes it over
+			self.checkpoint(stored_at)
+		commit()
+
+	def checkpoint(self, moment: datetime) -> None:
+		if self.synced_up_to and moment <= self.synced_up_to:
+			return
+		self.synced_up_to = moment
+		frappe.db.set_value(
+			CONNECTION,
+			self.connection.name,
+			"synced_up_to",
+			to_system_datetime(moment),
+			update_modified=False,
+		)
+
+	def take(self, kind: str, per_hour: int) -> None:
+		"""
+		Spend one request of the hour's budget of a kind, after the interval since the last one
+		"""
+		key = f"ksef_bridge:budget:{self.connection.environment}:{self.connection.nip}:{kind}"
+		now = time()
+		used = [moment for moment in frappe.cache.get_value(key) or [] if moment > now - 3600]
+		if len(used) >= per_hour:
+			raise BudgetSpent(
+				_("This hour's {0} {1} to KSeF are spent: the next run carries on").format(per_hour, _(kind))
+			)
+		if used and now - used[-1] < self.limits.interval:
+			sleep(self.limits.interval - (now - used[-1]))
+		used.append(time())
+		frappe.cache.set_value(key, used, expires_in_sec=3600)
+
+	def describe(self, stopped: str | None = None) -> str:
+		parts = [_("{0} new invoices stored").format(self.stored)]
+		if self.synced_up_to:
+			parts.append(
+				_("synced up to {0}").format(frappe.format(to_system_datetime(self.synced_up_to), "Datetime"))
+			)
+		message = ", ".join(parts) + "."
+		if stopped:
+			message += " " + _("Stopped: {0}").format(stopped)
+		return message

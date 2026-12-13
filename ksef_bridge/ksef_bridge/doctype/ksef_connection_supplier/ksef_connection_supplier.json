@@ -1,0 +1,62 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-13 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "seller_nip",
+  "seller_name",
+  "supplier",
+  "import_invoices"
+ ],
+ "fields": [
+  {
+   "columns": 2,
+   "fieldname": "seller_nip",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Seller NIP",
+   "reqd": 1
+  },
+  {
+   "columns": 3,
+   "fieldname": "seller_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Seller Name"
+  },
+  {
+   "columns": 3,
+   "fieldname": "supplier",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Supplier",
+   "mandatory_depends_on": "eval:doc.import_invoices",
+   "options": "Supplier"
+  },
+  {
+   "columns": 1,
+   "default": "0",
+   "description": "Draft Purchase Invoices of this seller's invoices",
+   "fieldname": "import_invoices",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Import"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-13 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "KSeF Bridge",
+ "name": "KSeF Connection Supplier",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

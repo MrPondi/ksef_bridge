@@ -1,0 +1,101 @@
+{
+ "vat": {
+  "ksefNumber": "7494126630-20261213-5DF002400000-E6",
+  "invoiceNumber": "FV/D40A2D/1",
+  "issueDate": "2026-12-13",
+  "invoicingDate": "2026-12-13T12:21:35.964394+00:00",
+  "acquisitionDate": "2026-12-13T12:21:36.085956+00:00",
+  "permanentStorageDate": "2026-12-13T12:21:36.590301+00:00",
+  "seller": {
+   "nip": "7494126630",
+   "name": "Testowa Hurtownia 7494126630 sp. z o.o."
+  },
+  "buyer": {
+   "identifier": {
+    "type": "Nip",
+    "value": "9068434580"
+   },
+   "name": "Testowa Firma 9068434580 sp. z o.o."
+  },
+  "netAmount": 248.3,
+  "grossAmount": 291.53,
+  "vatAmount": 43.23,
+  "currency": "PLN",
+  "invoicingMode": "Online",
+  "invoiceType": "Vat",
+  "formCode": {
+   "systemCode": "FA (3)",
+   "schemaVersion": "1-0E",
+   "value": "FA"
+  },
+  "isSelfInvoicing": false,
+  "hasAttachment": false,
+  "invoiceHash": "1/bz9grh2VYdDqGY6q0zaWJSvoxMj+RSC6HUNB2OBUQ="
+ },
+ "mpp": {
+  "ksefNumber": "7494126630-20261213-5DF021800000-4D",
+  "invoiceNumber": "FV/D40A2D/2",
+  "issueDate": "2026-12-13",
+  "invoicingDate": "2026-12-13T12:21:36.048621+00:00",
+  "acquisitionDate": "2026-12-13T12:21:36.158327+00:00",
+  "permanentStorageDate": "2026-12-13T12:21:37.049329+00:00",
+  "seller": {
+   "nip": "7494126630",
+   "name": "Testowa Hurtownia 7494126630 sp. z o.o."
+  },
+  "buyer": {
+   "identifier": {
+    "type": "Nip",
+    "value": "9068434580"
+   },
+   "name": "Testowa Firma 9068434580 sp. z o.o."
+  },
+  "netAmount": 111,
+  "grossAmount": 131.88,
+  "vatAmount": 20.88,
+  "currency": "PLN",
+  "invoicingMode": "Online",
+  "invoiceType": "Vat",
+  "formCode": {
+   "systemCode": "FA (3)",
+   "schemaVersion": "1-0E",
+   "value": "FA"
+  },
+  "isSelfInvoicing": false,
+  "hasAttachment": false,
+  "invoiceHash": "Sv1Btb+3HRU4rHYT/hfS7OVg3ufNbb7gOaOvWd8goK0="
+ },
+ "kor": {
+  "ksefNumber": "7494126630-20261213-5DF082400000-7E",
+  "invoiceNumber": "KOR/D40A2D/1",
+  "issueDate": "2026-12-13",
+  "invoicingDate": "2026-12-13T12:21:37.641566+00:00",
+  "acquisitionDate": "2026-12-13T12:21:37.710337+00:00",
+  "permanentStorageDate": "2026-12-13T12:21:39.655365+00:00",
+  "seller": {
+   "nip": "7494126630",
+   "name": "Testowa Hurtownia 7494126630 sp. z o.o."
+  },
+  "buyer": {
+   "identifier": {
+    "type": "Nip",
+    "value": "9068434580"
+   },
+   "name": "Testowa Firma 9068434580 sp. z o.o."
+  },
+  "netAmount": -45.9,
+  "grossAmount": -56.46,
+  "vatAmount": -10.56,
+  "currency": "PLN",
+  "invoicingMode": "Online",
+  "invoiceType": "Kor",
+  "formCode": {
+   "systemCode": "FA (3)",
+   "schemaVersion": "1-0E",
+   "value": "FA"
+  },
+  "isSelfInvoicing": false,
+  "hasAttachment": false,
+  "invoiceHash": "LappgaUuxxVDEjVQsasMQ3/ed7L6z4j7jvoHKL0NZ50="
+ }
+}

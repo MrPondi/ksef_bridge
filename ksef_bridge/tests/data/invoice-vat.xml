@@ -1,0 +1,126 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+  <Naglowek>
+    <KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+    <WariantFormularza>3</WariantFormularza>
+    <DataWytworzeniaFa>2026-12-13T12:21:34Z</DataWytworzeniaFa>
+    <SystemInfo>ksef_bridge devtools</SystemInfo>
+  </Naglowek>
+  <Podmiot1>
+    <DaneIdentyfikacyjne>
+      <NIP>7494126630</NIP>
+      <Nazwa>Testowa Hurtownia 7494126630 sp. z o.o.</Nazwa>
+    </DaneIdentyfikacyjne>
+    <Adres>
+      <KodKraju>PL</KodKraju>
+      <AdresL1>ul. Testowa 1</AdresL1>
+      <AdresL2>00-001 Warszawa</AdresL2>
+    </Adres>
+    <DaneKontaktowe>
+      <Email>faktury-7494126630@example.com</Email>
+    </DaneKontaktowe>
+  </Podmiot1>
+  <Podmiot2>
+    <DaneIdentyfikacyjne>
+      <NIP>9068434580</NIP>
+      <Nazwa>Testowa Firma 9068434580 sp. z o.o.</Nazwa>
+    </DaneIdentyfikacyjne>
+    <Adres>
+      <KodKraju>PL</KodKraju>
+      <AdresL1>ul. Przykładowa 2</AdresL1>
+      <AdresL2>00-002 Kraków</AdresL2>
+    </Adres>
+    <NrKlienta>K-34580</NrKlienta>
+    <JST>2</JST>
+    <GV>2</GV>
+  </Podmiot2>
+  <Fa>
+    <KodWaluty>PLN</KodWaluty>
+    <P_1>2026-12-13</P_1>
+    <P_1M>Warszawa</P_1M>
+    <P_2>FV/D40A2D/1</P_2>
+    <P_6>2026-12-13</P_6>
+    <P_13_1>155.80</P_13_1>
+    <P_14_1>35.83</P_14_1>
+    <P_13_2>92.50</P_13_2>
+    <P_14_2>7.40</P_14_2>
+    <P_15>291.53</P_15>
+    <Adnotacje>
+      <P_16>2</P_16>
+      <P_17>2</P_17>
+      <P_18>2</P_18>
+      <P_18A>2</P_18A>
+      <Zwolnienie>
+        <P_19N>1</P_19N>
+      </Zwolnienie>
+      <NoweSrodkiTransportu>
+        <P_22N>1</P_22N>
+      </NoweSrodkiTransportu>
+      <P_23>2</P_23>
+      <PMarzy>
+        <P_PMarzyN>1</P_PMarzyN>
+      </PMarzy>
+    </Adnotacje>
+    <RodzajFaktury>VAT</RodzajFaktury>
+    <DodatkowyOpis>
+      <Klucz>Numer zamówienia klienta</Klucz>
+      <Wartosc>ZAM/2026/D40A2D-1</Wartosc>
+    </DodatkowyOpis>
+    <DodatkowyOpis>
+      <Klucz>Magazyn wydania</Klucz>
+      <Wartosc>MAG-01</Wartosc>
+    </DodatkowyOpis>
+    <DodatkowyOpis>
+      <NrWiersza>1</NrWiersza>
+      <Klucz>Partia</Klucz>
+      <Wartosc>PD40A2D1</Wartosc>
+    </DodatkowyOpis>
+    <FaWiersz>
+      <NrWierszaFa>1</NrWierszaFa>
+      <P_7>Donica ceramiczna 30 cm, antracyt</P_7>
+      <Indeks>DON-30-ANT</Indeks>
+      <GTIN>5905363359473</GTIN>
+      <P_8A>szt.</P_8A>
+      <P_8B>2</P_8B>
+      <P_9A>45.90</P_9A>
+      <P_11>91.80</P_11>
+      <P_12>23</P_12>
+    </FaWiersz>
+    <FaWiersz>
+      <NrWierszaFa>2</NrWierszaFa>
+      <P_7>Ziemia uniwersalna 20 l</P_7>
+      <Indeks>ZIE-UNI-20L</Indeks>
+      <P_8A>szt.</P_8A>
+      <P_8B>5</P_8B>
+      <P_9A>18.50</P_9A>
+      <P_11>92.50</P_11>
+      <P_12>8</P_12>
+    </FaWiersz>
+    <FaWiersz>
+      <NrWierszaFa>3</NrWierszaFa>
+      <P_7>Sekator ogrodowy 200 mm</P_7>
+      <Indeks>SEK-PRO-200</Indeks>
+      <P_8A>szt.</P_8A>
+      <P_8B>1</P_8B>
+      <P_9A>64.00</P_9A>
+      <P_11>64.00</P_11>
+      <P_12>23</P_12>
+    </FaWiersz>
+    <Platnosc>
+      <TerminPlatnosci>
+        <Termin>2026-12-27</Termin>
+      </TerminPlatnosci>
+      <FormaPlatnosci>6</FormaPlatnosci>
+      <RachunekBankowy>
+        <NrRB>34141506133293878941564600</NrRB>
+        <NazwaBanku>Bank Testowy S.A.</NazwaBanku>
+      </RachunekBankowy>
+    </Platnosc>
+    <WarunkiTransakcji>
+      <Zamowienia>
+        <DataZamowienia>2026-12-10</DataZamowienia>
+        <NrZamowienia>ZAM/2026/D40A2D-1</NrZamowienia>
+      </Zamowienia>
+    </WarunkiTransakcji>
+  </Fa>
+</Faktura>

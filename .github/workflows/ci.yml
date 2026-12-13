@@ -98,6 +98,8 @@ jobs:
           bench new-site --db-root-password root --admin-password admin test_site
           bench --site test_site install-app erpnext
           bench --site test_site install-app ksef_bridge
+          # ERPNext's setup wizard: a company in Poland, as the tests' Purchase Invoices need
+          bench --site test_site execute ksef_bridge.tests.fixtures.setup_site
           bench build
         env:
           CI: 'Yes'

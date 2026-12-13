@@ -1,0 +1,224 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "field:company",
+ "creation": "2026-12-13 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "enabled",
+  "environment",
+  "column_break_company",
+  "nip",
+  "token_section",
+  "ksef_token",
+  "token_reference",
+  "column_break_token",
+  "token_valid_to",
+  "log_all_requests",
+  "pull_section",
+  "sync_from",
+  "synced_up_to",
+  "column_break_pull",
+  "last_pull_on",
+  "last_pull_message",
+  "purchase_section",
+  "draft_purchase_invoices",
+  "column_break_purchase",
+  "input_vat_account",
+  "suppliers_section",
+  "suppliers"
+ ],
+ "fields": [
+  {
+   "description": "One connection per company: a KSeF context is one NIP",
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "default": "0",
+   "description": "Pull the invoices KSeF holds for this NIP as the buyer, every hour, and now from Fetch Now",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Enabled"
+  },
+  {
+   "default": "TEST",
+   "description": "PROD has legal effect. TEST is shared with other integrators: a random NIP only, never the company's data",
+   "fieldname": "environment",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Environment",
+   "options": "TEST\nDEMO\nPROD",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_company",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Ten digits, without PL: the KSeF context. The Company's tax ID on PROD and DEMO",
+   "fieldname": "nip",
+   "fieldtype": "Data",
+   "label": "NIP",
+   "length": 10,
+   "reqd": 1
+  },
+  {
+   "description": "A token made in the Ministry's taxpayer app (or with POST /tokens/rev2) for this NIP, with the InvoiceRead permission. Make a new one before this one expires and paste it here; the old one keeps working until then.",
+   "fieldname": "token_section",
+   "fieldtype": "Section Break",
+   "label": "KSeF Token"
+  },
+  {
+   "fieldname": "ksef_token",
+   "fieldtype": "Password",
+   "label": "KSeF Token",
+   "length": 255
+  },
+  {
+   "fieldname": "token_reference",
+   "fieldtype": "Data",
+   "label": "Token Reference Number",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_token",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Read from the token itself. Empty for a token made without an expiry",
+   "fieldname": "token_valid_to",
+   "fieldtype": "Date",
+   "label": "Token Valid To",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "description": "Keep every request to KSeF as an Integration Request, not only the failed ones. Tokens are never kept.",
+   "fieldname": "log_all_requests",
+   "fieldtype": "Check",
+   "label": "Log All Requests"
+  },
+  {
+   "fieldname": "pull_section",
+   "fieldtype": "Section Break",
+   "label": "Pull"
+  },
+  {
+   "description": "The first pull starts here: invoices KSeF stored from this day on",
+   "fieldname": "sync_from",
+   "fieldtype": "Date",
+   "label": "Sync From",
+   "reqd": 1
+  },
+  {
+   "description": "Every invoice KSeF stored before this moment has been pulled. The next pull starts here.",
+   "fieldname": "synced_up_to",
+   "fieldtype": "Datetime",
+   "label": "Synced Up To",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_pull",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_pull_on",
+   "fieldtype": "Datetime",
+   "label": "Last Pull On",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_pull_message",
+   "fieldtype": "Small Text",
+   "label": "Last Pull Message",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "purchase_section",
+   "fieldtype": "Section Break",
+   "label": "Purchase Invoices"
+  },
+  {
+   "default": "0",
+   "description": "Draft a Purchase Invoice of each invoice from a supplier ticked below. The accountant submits them.",
+   "fieldname": "draft_purchase_invoices",
+   "fieldtype": "Check",
+   "label": "Draft Purchase Invoices"
+  },
+  {
+   "fieldname": "column_break_purchase",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "The account of the VAT to deduct (VAT naliczony): each VAT rate of an invoice is a row on it, with the invoice's own amount",
+   "fieldname": "input_vat_account",
+   "fieldtype": "Link",
+   "label": "Input VAT Account",
+   "mandatory_depends_on": "eval:doc.draft_purchase_invoices",
+   "options": "Account"
+  },
+  {
+   "description": "Every seller KSeF has an invoice of is listed here as the pull meets it. Only the invoices of the sellers ticked Import become Purchase Invoices; every invoice is kept as a KSeF Invoice either way.",
+   "fieldname": "suppliers_section",
+   "fieldtype": "Section Break",
+   "label": "Suppliers"
+  },
+  {
+   "fieldname": "suppliers",
+   "fieldtype": "Table",
+   "label": "Suppliers",
+   "options": "KSeF Connection Supplier"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-13 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "KSeF Bridge",
+ "name": "KSeF Connection",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
