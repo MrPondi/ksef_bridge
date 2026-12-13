@@ -1,9 +1,10 @@
 name: Live tests
 
 # The tests that reach real services (ksef_bridge/tests/live: KSeF's DEMO, the VAT white list), with the
-# secrets of the GitHub Environment "live". Started by hand (Actions, Live tests, Run workflow) and weekly;
-# never on a push or a pull request. A test whose secrets are missing is skipped, saying which.
-# development/CLAUDE.md, "Live tests", is the convention every app follows.
+# secrets of the GitHub Environment "live". Started by hand (Actions, Live tests, Run workflow), and weekly when
+# the branch has commits since the last run (the changes job); never on a push or a pull request. A test whose
+# secrets are missing is skipped, saying which. development/CLAUDE.md, "Live tests", is the convention every app
+# follows.
 
 on:
   workflow_dispatch:
@@ -14,8 +15,44 @@ concurrency:
   group: live-ksef_bridge
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  # For the changes job, to read the last run of this workflow
+  actions: read
+
 jobs:
+  # The weekly run tests only code that wasn't tested yet: it is skipped when the commit is the one the last
+  # completed run (not cancelled) tested. A run started by hand always runs.
+  changes:
+    runs-on: ubuntu-latest
+    name: Changes
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Commits since the last run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          last=$(gh api "repos/$REPO/actions/workflows/live.yml/runs?branch=$BRANCH&status=completed&per_page=20" \
+            --jq '[.workflow_runs[] | select(.conclusion != "cancelled")][0].head_sha // ""')
+          if [ "$last" = "$GITHUB_SHA" ]; then
+            echo "No commits since the last run, of $last: the live tests are skipped"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   live:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     name: Live
     environment: live
