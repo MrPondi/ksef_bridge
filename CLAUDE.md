@@ -58,7 +58,7 @@ CI (`.github/workflows/ci.yml`) installs ERPNext `version-16` and the app on a f
 
 ### Planned
 
-- **Sending** (phase 4) is not built without the accountant. Every submitted Sales Invoice is sent, with or without the buyer's NIP, with no check of this app's: a consumer's invoice is submitted only once polish_payments has printed its fiscal receipt. A per-Company switch, "Send to KSeF", is off until the old finance program is retired; off is off (nothing submitted while it was off is sent later), and it goes on only while polish_payments' own switch is on (a soft check). This app emails the invoice to the customer, with its KSeF number and QR code.
+- **Sending** (phase 4) is not built without the accountant. Every submitted Sales Invoice is sent, with or without the buyer's NIP, with no check of this app's: a consumer's invoice is submitted only once polish_payments has printed its fiscal receipt. A per-Company switch, "Send to KSeF" (`send_to_ksef`), is off until the old finance program is retired; off is off (nothing submitted while it was off, nor anything still waiting when it goes off, is sent later), and it goes on only while polish_payments' own switch is on (a soft check). Every submitted Sales Invoice gets a `ksef_status` (Skipped while the switch is off), so one missed by mistake shows. No offline mode: an invoice waits for KSeF to be back. This app emails the invoice to the customer, once accepted, with its KSeF number and QR code.
 
 ## Gotchas
 
