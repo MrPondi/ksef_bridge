@@ -1,0 +1,61 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A Frappe/ERPNext app (`ksef_bridge`, requires `erpnext`) that brings the invoices the company receives in **KSeF** (Krajowy System e-Faktur, Poland's National e-Invoice System) into ERPNext: as records of what KSeF holds, with their XML, and then as draft Purchase Invoices. Sending the company's own invoices to KSeF is planned only. It needs ERPNext alone: nothing of woocommerce_conduit or polish_payments, so it suits any Polish ERPNext company.
+
+The repo root is the app dir; the Python package is the nested `ksef_bridge/` folder. The Frappe module is `ksef_bridge/ksef_bridge/` ("KSeF Bridge"), which will hold all doctypes.
+
+**Status:** nothing is built yet: the app is its scaffold. [ROADMAP.md](ROADMAP.md) is the implementation plan, by phase, with what was read of the KSeF API so far. The Architecture below is the design it follows, all of it planned: keep it true as code lands.
+
+## Development setup
+
+The bench is the frappe_docker devcontainer that `development/CLAUDE.md` and polish_payments' [CLAUDE.md](../polish_payments/CLAUDE.md) describe: edit from the host (`/home/dev/workspace/frappe_docker/development/frappe-bench/apps/ksef_bridge`, where git is), run bench only in the container `frappe_docker_devcontainer-frappe-1` (bench at `/workspace/development/frappe-bench`), start it with `/home/dev/workspace/frappe_docker/development/start-frappe.sh`. The one site is `development.localhost` (developer mode, `allow_tests`), whose company Prestige Garden has the NIP `PL9542873568`. Its data is the dev data: test records that the test runner commits stay in it.
+
+The app is on its own branch `version-16`, like the bench's Frappe 16 and ERPNext 16.
+
+## Commands
+
+Run bench in the container, from the bench root:
+
+```bash
+docker exec -u frappe -w /workspace/development/frappe-bench frappe_docker_devcontainer-frappe-1 bash -lc '<bench command>'
+```
+
+```bash
+bench --site development.localhost migrate                       # after doctype JSON, custom field or patch changes
+bench --site development.localhost clear-cache
+bench --site development.localhost run-tests --app ksef_bridge
+bench build --app ksef_bridge
+```
+
+`bench start`'s worker keeps the code it started with: restart bench after changing code a job runs. For a quick script against the site, run a file with `env/bin/python` that `os.chdir("sites")`, then calls `frappe.init("development.localhost")` and `frappe.connect()`; it must be under `/workspace`, and not be named like a standard library module. Delete it after.
+
+Lint/format (in the app dir): `pre-commit run --all-files` (ruff, eslint, prettier); `git add` new files first. Python style: **tabs**, double quotes, line length 110, target py314 (`[tool.ruff]` in `pyproject.toml`). Lint versions follow conduit's, which follow Frappe's.
+
+CI (`.github/workflows/ci.yml`) installs ERPNext `version-16` and the app on a fresh bench of Frappe `version-16` and runs `run-tests --app ksef_bridge`; `linter.yml` runs Frappe's Semgrep rules and pip-audit.
+
+## Roadmap and follow-ups
+
+[ROADMAP.md](ROADMAP.md) is the plan and lists what is still to be built, each entry with why it matters and where to start. Add to it whenever you come across a feature to build, a gap, or a follow-up that the current task won't cover. Put a choice the user or the accountant has to make under Open questions. Remove an entry in the commit that does it.
+
+## Architecture (planned)
+
+- **Where things belong.** This app knows KSeF and FA(3), and no supplier in particular. A supplier's own data in its invoices is `prestige_garden`'s: this app keeps every invoice's XML and its `DodatkowyOpis` pairs, and calls the hook `ksef_invoice_stored` once a KSeF Invoice is stored, for prestige_garden to read what it wants (ROADMAP.md, phase 3). The shop's payments are polish_payments'.
+- **One KSeF Connection per Company**, as a KSeF context is a NIP: enabled, environment (TEST, DEMO, PROD), the NIP, the KSeF token (Password field), the sync's state. Provider configuration lives there, never in code or site config.
+- **The client** authenticates with the KSeF token (challenge, encrypted token, redeem, refresh), keeps the access token until its `exp`, retries on 429 with `Retry-After`, 5xx and dropped connections, and keeps failed calls as Integration Requests (service "KSeF", `frappe.deferred_insert`), as polish_payments does.
+- **One registry: the KSeF number.** A KSeF Invoice is named by it, and a Purchase Invoice carries it (`ksef_number`). A pull stores only what it hasn't got, so every run is idempotent; a Purchase Invoice made by hand is linked by Supplier and `bill_no`, not made again.
+- **The XML is the original.** It is stored unchanged with each KSeF Invoice and parsed into fields and lines; what isn't parsed today can be read from it later. Parse by namespace with `lxml`, never assuming an optional element is there; an invoice that can't be read is stored and Needs Review, never dropped.
+- **Draft Purchase Invoices only:** the accountant submits. Nothing is matched by guess: a Supplier by NIP, an Item by the supplier's code, a Purchase Order by the order number the invoice gives.
+- **Sending** (phase 4) is not built without the accountant.
+
+## Gotchas
+
+- **KSeF's TEST environment is shared**: data sent there is seen by other integrators. Use random NIPs only there, never the company's real data, and never a production token outside PROD.
+- KSeF 2.0's documentation is the Ministry's `https://github.com/CIRFMF/ksef-docs` (Polish), with its OpenAPI spec (`open-api.json`). Community mirrors and SDKs lag it: the Ministry's is the source of truth, and the API changes (its `api-changelog.md`).
+- Incremental pulls use `dateType` `PermanentStorage` (when KSeF stored the invoice), not `Issue` or `Invoicing`, which can miss invoices sent late.
+- Tests never reach KSeF: they mock the client, and the client refuses a real request under `frappe.in_test`. Tests that log errors patch `frappe.log_error` (the Error Log outlives the rollback).
+- Frappe 16's `IntegrationTestCase` rolls back once a test class is done, not after each test. Never import `erpnext.tests.utils`: it commits ERPNext's whole set of test records.
+- Don't hand-edit inside a doctype's auto-generated `DF` types block: export it with `TypeExporter(frappe.get_doc("DocType", name)).export_types()` (`frappe.types.exporter`) and let ruff format it. Custom fields on ERPNext's doctypes go in `custom_fields.py`, made on install and after every migrate, not in fixtures.

@@ -8,7 +8,8 @@ app_license = "gpl-3.0"
 # Apps
 # ------------------
 
-# required_apps = []
+# Purchase Invoices, Suppliers and Companies are ERPNext's
+required_apps = ["erpnext"]
 
 # Each item in the list will be shown as an app in the apps page
 # add_to_apps_screen = [
@@ -278,4 +279,3 @@ app_license = "gpl-3.0"
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
-

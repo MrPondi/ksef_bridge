@@ -33,6 +33,7 @@
 		"Class": true,
 		"locals": true,
 		"cint": true,
+		"ksef_bridge": true,
 		"cstr": true,
 		"cur_frm": true,
 		"cur_dialog": true,
