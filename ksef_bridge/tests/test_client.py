@@ -113,9 +113,9 @@ def authentication_answers(status_code=200):
 
 class ClientTestCase(IntegrationTestCase):
 	def setUp(self):
-		self.client = KSeFClient("TEST", BUYER_NIP, TOKEN)
+		self.client = KSeFClient("DEMO", BUYER_NIP, TOKEN)
 		self.client.forget_tokens()
-		frappe.cache.delete_value("ksef_bridge:public_keys:TEST")
+		frappe.cache.delete_value("ksef_bridge:public_keys:DEMO")
 		patcher = patch.object(self.client.session, "request")
 		self.request = patcher.start()
 		self.addCleanup(patcher.stop)
@@ -127,7 +127,7 @@ class ClientTestCase(IntegrationTestCase):
 
 	def calls(self):
 		return [
-			(call.args[0], call.args[1].removeprefix(BASE_URLS["TEST"]))
+			(call.args[0], call.args[1].removeprefix(BASE_URLS["DEMO"]))
 			for call in self.request.call_args_list
 		]
 
@@ -236,7 +236,7 @@ class TestAuthentication(ClientTestCase):
 		self.assertEqual(self.calls().count(("GET", "security/public-key-certificates")), 2)
 
 	def test_no_token_no_authentication(self):
-		self.assertRaises(KSeFAuthenticationError, KSeFClient("TEST", BUYER_NIP, "").authenticate)
+		self.assertRaises(KSeFAuthenticationError, KSeFClient("DEMO", BUYER_NIP, "").authenticate)
 
 
 class TestRequests(ClientTestCase):
@@ -286,7 +286,7 @@ class TestRequests(ClientTestCase):
 		self.request.assert_called_once()
 
 	def test_tests_never_reach_ksef(self):
-		client = KSeFClient("TEST", BUYER_NIP, TOKEN)
+		client = KSeFClient("DEMO", BUYER_NIP, TOKEN)
 		with self.assertRaisesRegex(KSeFError, "Tests must not call KSeF"):
 			client.request("POST", "auth/challenge")
 

@@ -1,8 +1,8 @@
 """
 What the tests work on, made inside the test's transaction, which IntegrationTestCase rolls back: a company
-of their own with its chart of accounts, its KSeF Connection, a Supplier and Items, and invoices as KSeF TEST
-really gave them (`data/`: sent there with `devtools/ksef_test.py` from the random NIP 7494126630 to the
-random NIP 9068434580, and pulled back). Nothing is committed. It needs a site whose setup wizard is done, as
+of their own with its chart of accounts, its KSeF Connection, a Supplier and Items, and invoices as KSeF's
+TEST environment really gave them (`data/`: sent there from the random NIP 7494126630 to the random NIP
+9068434580, and pulled back, in December 2026; the app no longer reaches TEST). Nothing is committed. It needs a site whose setup wizard is done, as
 the dev site's is and CI's (`setup_site` below).
 """
 
@@ -43,14 +43,16 @@ def read_metadata(kind: str, **values) -> dict:
 	return meta
 
 
-def clear_stored_invoices() -> None:
+def clear_stored_invoices(names: list[str] | None = None) -> None:
 	"""
-	Remove, inside the test's transaction, the invoices of data/ that a site already holds: a site that pulled
-	from KSeF TEST as the random buyer (as the dev site did, trying the pull) stored the same KSeF numbers.
-	The rollback puts them back.
+	Remove, inside the test's transaction, KSeF Invoices a site already holds (by default those of data/): a
+	site that pulled them for real stored the same KSeF numbers. The rollback puts them back.
 	"""
-	with open(os.path.join(DATA, "metadata.json")) as file:
-		names = [meta["ksefNumber"] for meta in json.load(file).values()]
+	if names is None:
+		with open(os.path.join(DATA, "metadata.json")) as file:
+			names = [meta["ksefNumber"] for meta in json.load(file).values()]
+	if not names:
+		return
 	frappe.db.set_value("Purchase Invoice", {"ksef_number": ("in", names)}, "ksef_number", None)
 	for doctype in ("KSeF Invoice Item", "KSeF Invoice Tax", "KSeF Invoice Extra Data"):
 		frappe.db.delete(doctype, {"parent": ("in", names), "parenttype": "KSeF Invoice"})
@@ -157,7 +159,7 @@ def get_leaf(doctype: str) -> str:
 
 def make_connection(import_seller: bool = False, draft: bool = False, **values):
 	"""
-	The company's KSeF Connection on TEST, enabled, with a token for the buyer's NIP
+	The company's KSeF Connection on DEMO, enabled, with a token for the buyer's NIP
 	"""
 	make_company()
 	if frappe.db.exists("KSeF Connection", COMPANY):
@@ -170,7 +172,7 @@ def make_connection(import_seller: bool = False, draft: bool = False, **values):
 			"doctype": "KSeF Connection",
 			"company": COMPANY,
 			"enabled": 1,
-			"environment": "TEST",
+			"environment": "DEMO",
 			"nip": BUYER_NIP,
 			"ksef_token": make_token(),
 			"sync_from": "2026-12-01",

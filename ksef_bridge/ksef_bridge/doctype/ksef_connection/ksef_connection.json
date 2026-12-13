@@ -50,13 +50,13 @@
    "label": "Enabled"
   },
   {
-   "default": "TEST",
-   "description": "PROD has legal effect. TEST is shared with other integrators: a random NIP only, never the company's data",
+   "default": "DEMO",
+   "description": "DEMO is KSeF's pre-production, signed in to as PROD is; PROD has legal effect",
    "fieldname": "environment",
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Environment",
-   "options": "TEST\nDEMO\nPROD",
+   "options": "DEMO\nPROD",
    "reqd": 1
   },
   {

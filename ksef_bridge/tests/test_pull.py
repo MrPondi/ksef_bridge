@@ -74,7 +74,7 @@ class PullTestCase(IntegrationTestCase):
 		self.addCleanup(frappe.db.rollback, save_point="pull_test")
 		self.connection = make_connection(sync_from="2026-12-13")
 		for kind in ("queries", "downloads"):
-			frappe.cache.delete_value(f"ksef_bridge:budget:TEST:{BUYER_NIP}:{kind}")
+			frappe.cache.delete_value(f"ksef_bridge:budget:DEMO:{BUYER_NIP}:{kind}")
 		# A test's documents are rolled back after it, not committed, and its errors aren't logged: Error Logs
 		# outlive a rollback
 		self.patch(pull, "commit")
@@ -204,7 +204,7 @@ class TestPull(PullTestCase):
 		self.assertEqual(len(self.client.downloads), 2)
 
 	def test_a_spent_budget_stops_the_run_after_the_last_invoice_stored(self):
-		self.patch(pull, "LIMITS", new={"TEST": Limits(10, 10, 0, 1)})
+		self.patch(pull, "LIMITS", new={"DEMO": Limits(10, 10, 0, 1)})
 		self.client.pages = [page(self.vat, self.split_payment)]
 		message = self.run_pull()
 		self.assertIn("1 new invoices stored", message)
@@ -213,7 +213,7 @@ class TestPull(PullTestCase):
 		self.assertEqual(self.connection.synced_up_to, self.synced_up_to(self.vat["permanentStorageDate"]))
 
 	def test_the_hours_budget_is_kept_across_runs(self):
-		self.patch(pull, "LIMITS", new={"TEST": Limits(10, 1, 0, 50)})
+		self.patch(pull, "LIMITS", new={"DEMO": Limits(10, 1, 0, 50)})
 		self.client.pages = [page(self.vat)]
 		self.run_pull()
 		self.client.pages = [page(self.split_payment)]

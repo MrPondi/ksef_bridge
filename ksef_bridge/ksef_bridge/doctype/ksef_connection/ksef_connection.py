@@ -35,7 +35,7 @@ class KSeFConnection(Document):
 		company: DF.Link
 		draft_purchase_invoices: DF.Check
 		enabled: DF.Check
-		environment: DF.Literal["TEST", "DEMO", "PROD"]
+		environment: DF.Literal["DEMO", "PROD"]
 		input_vat_account: DF.Link | None
 		ksef_token: DF.Password | None
 		last_pull_message: DF.SmallText | None
@@ -53,12 +53,9 @@ class KSeFConnection(Document):
 		self.nip = normalise_nip(self.nip)
 		if not is_valid_nip(self.nip):
 			frappe.throw(_("{0} isn't a valid NIP").format(self.nip))
-		if self.environment in ("PROD", "DEMO"):
-			company_nip = normalise_nip(frappe.db.get_value("Company", self.company, "tax_id"))
-			if company_nip and company_nip != self.nip:
-				frappe.throw(
-					_("On {0} the NIP must be the Company's: {1}").format(self.environment, company_nip)
-				)
+		company_nip = normalise_nip(frappe.db.get_value("Company", self.company, "tax_id"))
+		if company_nip and company_nip != self.nip:
+			frappe.throw(_("The NIP must be the Company's: {0}").format(company_nip))
 		self.read_token()
 		self.validate_suppliers()
 		if self.input_vat_account:
@@ -152,10 +149,13 @@ def test_connection(connection: str) -> dict:
 			if valid_to != doc.token_valid_to:
 				doc.db_set("token_valid_to", valid_to)
 	if valid_to:
+		days = date_diff(valid_to, today())
 		message.append(
-			_("The token is valid until {0} ({1} days).").format(
-				frappe.format(valid_to, "Date"), date_diff(valid_to, today())
-			)
+			(
+				_("The token is valid until {0} (1 day).")
+				if days == 1
+				else _("The token is valid until {0} ({1} days).")
+			).format(frappe.format(valid_to, "Date"), days)
 		)
 	else:
 		message.append(_("The token has no expiry."))

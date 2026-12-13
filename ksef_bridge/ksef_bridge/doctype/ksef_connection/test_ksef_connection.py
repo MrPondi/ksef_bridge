@@ -48,8 +48,7 @@ class TestKSeFConnection(IntegrationTestCase):
 		self.connection.nip = "1234567890"
 		self.assertRaisesRegex(frappe.ValidationError, "isn't a valid NIP", self.connection.save)
 
-	def test_prod_takes_the_companys_nip_only(self):
-		self.connection.environment = "PROD"
+	def test_the_nip_must_be_the_companys(self):
 		self.connection.nip = SELLER_NIP
 		self.connection.ksef_token = make_token(SELLER_NIP)
 		self.assertRaisesRegex(frappe.ValidationError, "must be the Company's", self.connection.save)

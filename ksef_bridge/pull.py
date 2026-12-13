@@ -9,7 +9,7 @@ high-water mark (`restrictToPermanentStorageHwmDate`): before it, KSeF promises 
 the next window starts there without overlapping. Each invoice is committed once stored, and the KSeF number
 deduplicates, so a run again, or one that stopped half-way, is harmless.
 
-KSeF's limits are strict (`limity/limity-api.md`; TEST's are ten times PROD's): a run keeps an hourly budget
+KSeF's limits are strict (`limity/limity-api.md`, the same on DEMO as on PROD): a run keeps an hourly budget
 of queries and downloads per environment and NIP in Redis, spaced apart, and stops when it is spent, for the
 next run to carry on from the last invoice stored. A run that fails stops there too, rolled back and logged.
 """
@@ -50,7 +50,6 @@ class Limits:
 LIMITS = {
 	"PROD": Limits(18, 60, 4.0, 50),
 	"DEMO": Limits(18, 60, 4.0, 50),
-	"TEST": Limits(180, 600, 0.4, 200),
 }
 
 

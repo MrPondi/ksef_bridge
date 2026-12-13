@@ -39,7 +39,6 @@ from ksef_bridge.utils import parse_ksef_datetime
 SERVICE = "KSeF"
 CONNECTION = "KSeF Connection"
 BASE_URLS = {
-	"TEST": "https://api-test.ksef.mf.gov.pl/v2/",
 	"DEMO": "https://api-demo.ksef.mf.gov.pl/v2/",
 	"PROD": "https://api.ksef.mf.gov.pl/v2/",
 }
@@ -331,8 +330,11 @@ class KSeFClient:
 		reference: tuple[str | None, str | None] = (None, None),
 	) -> requests.Response:
 		url = self.base_url + path
-		# Tests mock KSeF: one that forgot to must not reach it
-		if frappe.in_test and getattr(self.session.request, "__func__", None) is requests.Session.request:
+		# Tests mock KSeF: one that forgot to must not reach it. Live tests (tests/live) may, never PROD
+		if frappe.in_test and frappe.flags.live_test:
+			if self.environment == "PROD":
+				raise KSeFError(f"Live tests must not call KSeF's PROD: {method} {url}")
+		elif frappe.in_test and getattr(self.session.request, "__func__", None) is requests.Session.request:
 			raise KSeFError(f"Tests must not call KSeF: {method} {url}")
 		headers = {"Accept": accept}
 		if bearer:

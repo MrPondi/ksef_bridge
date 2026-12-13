@@ -29,8 +29,8 @@ def is_account_on_white_list(nip: str, account: str, date: str) -> bool | None:
 	account = normalise_account(account)
 	if not re.fullmatch(r"\d{26}", account):
 		return None
-	if frappe.in_test:
-		raise AssertionError("Tests must not call the VAT white list")
+	if frappe.in_test and not frappe.flags.live_test:
+		raise AssertionError("Tests must not call the VAT white list: only live tests (tests/live) may")
 	try:
 		response = requests.get(URL.format(nip=nip, account=account), params={"date": date}, timeout=TIMEOUT)
 		body = response.json() if response.ok else None
