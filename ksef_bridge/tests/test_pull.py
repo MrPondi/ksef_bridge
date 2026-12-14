@@ -1,5 +1,5 @@
 from base64 import b64encode
-from datetime import timedelta
+from datetime import UTC, timedelta
 from hashlib import sha256
 from unittest.mock import patch
 
@@ -168,14 +168,18 @@ class TestPull(PullTestCase):
 		self.run_pull()
 		self.assertEqual(self.client.queries[-1][0]["dateRange"]["from"], "2026-12-13T12:30:00.000Z")
 
-	def test_a_long_backlog_is_asked_in_windows(self):
+	@patch("ksef_bridge.utils.get_system_timezone", return_value="Europe/Warsaw")
+	def test_a_long_backlog_is_asked_in_windows(self, _):
 		self.connection.db_set("sync_from", "2026-08-01")
 		self.client.pages = [page(hwm=None), page(self.vat)]
 		self.run_pull()
 		ranges = [filters["dateRange"] for filters, _ in self.client.queries]
 		start = from_system_datetime("2026-08-01")
 		self.assertEqual(ranges[0]["from"], to_ksef_datetime(start))
-		self.assertEqual(ranges[0]["to"], to_ksef_datetime(start + timedelta(days=WINDOW_DAYS)))
+		# A window is WINDOW_DAYS of 24 hours, even across a change of the clocks (Poland's, on 25 October)
+		end = start.astimezone(UTC) + timedelta(days=WINDOW_DAYS)
+		self.assertEqual(ranges[0]["to"], to_ksef_datetime(end))
+		self.assertEqual(ranges[0]["to"], "2026-10-29T22:00:00.000Z")
 		# The next window starts where the last ended, and the last is open, up to KSeF's high-water mark
 		self.assertEqual(ranges[1]["from"], ranges[0]["to"])
 		self.assertNotIn("to", ranges[1])
