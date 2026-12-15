@@ -1,151 +1,36 @@
 name: Live tests
 
-# The tests that reach real services (ksef_bridge/tests/live: KSeF's DEMO, the VAT white list), with the
-# secrets of the GitHub Environment "live". Started by hand (Actions, Live tests, Run workflow), and weekly when
-# the branch has commits since the last run (the changes job); never on a push or a pull request. A test whose
-# secrets are missing is skipped, saying which. development/CLAUDE.md, "Live tests", is the convention every app
-# follows.
+# The tests that reach real services (ksef_bridge/tests/live: KSeF's DEMO, the VAT white list), with the secrets of the GitHub Environment "live"
+# (MrPondi/woocommerce_conduit's shared app-live.yml). Started by hand (Actions, Live tests, Run workflow), and weekly when
+# the branch has commits since the last run; never on a push or a pull request. A test whose secrets are
+# missing is skipped, saying which. development/CLAUDE.md, "Live tests", is the convention every app follows.
 
 on:
   workflow_dispatch:
   schedule:
     - cron: '17 5 * * 1'
 
+# One run at a time, so two don't share the sandbox
 concurrency:
   group: live-ksef_bridge
   cancel-in-progress: false
 
 permissions:
   contents: read
-  # For the changes job, to read the last run of this workflow
+  # For app-live.yml's changes job, to read the last run of this workflow
   actions: read
 
 jobs:
-  # The weekly run tests only code that wasn't tested yet: it is skipped when the commit is the one the last
-  # completed run (not cancelled) tested. A run started by hand always runs.
-  changes:
-    runs-on: ubuntu-latest
-    name: Changes
-    outputs:
-      run: ${{ steps.check.outputs.run }}
-    steps:
-      - name: Commits since the last run
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          REPO: ${{ github.repository }}
-          BRANCH: ${{ github.ref_name }}
-        run: |
-          if [ "$EVENT" != "schedule" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          last=$(gh api "repos/$REPO/actions/workflows/live.yml/runs?branch=$BRANCH&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion != "cancelled")][0].head_sha // ""')
-          if [ "$last" = "$GITHUB_SHA" ]; then
-            echo "No commits since the last run, of $last: the live tests are skipped"
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
+  versions:
+    uses: MrPondi/woocommerce_conduit/.github/workflows/versions.yml@develop
 
   live:
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
-    runs-on: ubuntu-latest
-    name: Live
-    environment: live
-
-    services:
-      redis-cache:
-        image: redis:alpine
-        ports:
-          - 13000:6379
-      redis-queue:
-        image: redis:alpine
-        ports:
-          - 11000:6379
-      mariadb:
-        image: mariadb:11.8
-        env:
-          MYSQL_ROOT_PASSWORD: root
-        ports:
-          - 3306:3306
-        options: --health-cmd="mariadb-admin ping" --health-interval=5s --health-timeout=2s --health-retries=3
-
-    steps:
-      - name: Clone
-        uses: actions/checkout@v6
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          check-latest: true
-
-      - name: Cache pip
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/*requirements.txt', '**/pyproject.toml', '**/setup.py', '**/setup.cfg') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-            ${{ runner.os }}-
-
-      - name: Get yarn cache directory path
-        id: yarn-cache-dir-path
-        run: 'echo "dir=$(yarn cache dir)" >> $GITHUB_OUTPUT'
-
-      - uses: actions/cache@v5
-        id: yarn-cache
-        with:
-          path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
-          key: ${{ runner.os }}-yarn-${{ hashFiles('**/yarn.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-yarn-
-
-      - name: Install MariaDB Client
-        run: |
-          sudo apt update
-          sudo apt-get install mariadb-client
-
-      - name: Setup
-        run: |
-          pip install frappe-bench
-          # The runner's MariaDB client asks for SSL, which the service container doesn't have
-          printf '[client-mariadb]\nskip-ssl\n' > ~/.my.cnf
-          bench init --skip-redis-config-generation --skip-assets --python "$(which python)" --frappe-branch version-16 ~/frappe-bench
-          mariadb --host 127.0.0.1 --port 3306 -u root -proot -e "SET GLOBAL character_set_server = 'utf8mb4'"
-          mariadb --host 127.0.0.1 --port 3306 -u root -proot -e "SET GLOBAL collation_server = 'utf8mb4_unicode_ci'"
-
-      - name: Install
-        working-directory: /home/runner/frappe-bench
-        run: |
-          bench get-app https://github.com/frappe/erpnext --branch version-16 --resolve-deps
-          bench get-app ksef_bridge $GITHUB_WORKSPACE
-          bench setup requirements --dev
-          bench new-site --db-root-password root --admin-password admin test_site
-          bench --site test_site install-app erpnext
-          bench --site test_site install-app ksef_bridge
-          # ERPNext's setup wizard: a company in Poland, as the tests' Purchase Invoices need
-          bench --site test_site execute ksef_bridge.tests.fixtures.setup_site
-          bench build
-        env:
-          CI: 'Yes'
-
-      - name: Run Tests
-        working-directory: /home/runner/frappe-bench
-        run: |
-          bench --site test_site set-config allow_tests true
-          bench --site test_site run-tests --app ksef_bridge
-        env:
-          TYPE: server
-          LIVE_TESTS: '1'
-          KSEF_DEMO_NIP: ${{ secrets.KSEF_DEMO_NIP }}
-          KSEF_DEMO_TOKEN: ${{ secrets.KSEF_DEMO_TOKEN }}
+    needs: versions
+    uses: MrPondi/woocommerce_conduit/.github/workflows/app-live.yml@develop
+    # The secrets of the environment "live" reach a reusable workflow only this way
+    secrets: inherit
+    with:
+      versions: ${{ needs.versions.outputs.json }}
+      app: ksef_bridge
+      setup-site: ksef_bridge.tests.fixtures.setup_site
+      secrets: KSEF_DEMO_NIP KSEF_DEMO_TOKEN
