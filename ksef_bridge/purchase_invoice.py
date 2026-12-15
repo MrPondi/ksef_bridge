@@ -61,9 +61,9 @@ def process_stored_invoice(doc) -> None:
 def try_draft(doc) -> str | None:
 	"""
 	Draft a KSeF Invoice's Purchase Invoice; one that can't be is Needs Review, with the reason. An ignored
-	one stays ignored.
+	one stays ignored, and one set aside (Storing Failed) is stored in full first.
 	"""
-	if doc.status == "Ignored":
+	if doc.status in ("Ignored", "Storing Failed"):
 		return None
 	savepoint = "ksef_draft_purchase_invoice"
 	frappe.db.savepoint(savepoint)

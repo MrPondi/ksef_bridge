@@ -10,6 +10,7 @@ frappe.listview_settings["KSeF Invoice"] = {
 			Linked: "green",
 			Ignored: "gray",
 			"Needs Review": "orange",
+			"Storing Failed": "red",
 		};
 		return [__(doc.status), colors[doc.status] || "gray", `status,=,${doc.status}`];
 	},
