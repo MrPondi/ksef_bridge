@@ -17,14 +17,20 @@ make it again from the KSeF Invoice once its copy is cancelled or deleted.
   barcodes changed, a bank account of the Supplier saved, daily, the connection's button: `try_again`), or a
   person makes it from the KSeF Invoice: a draft, lines without an Item copied without one, for them to finish
   and submit.
-- **One registry, the KSeF number:** a Purchase Invoice carries it, and only one that isn't cancelled may. A
-  Purchase Invoice made by hand, of the Supplier and with the invoice's number as its `bill_no`, is linked
+- **One registry, the KSeF number:** a Purchase Invoice carries it, and only one that isn't cancelled may. One
+  that carries it, a draft included, is the copy: no other is made. A Purchase Invoice made by hand, of the
+  Supplier and with the invoice's number as its `bill_no` (case, spaces and separators aside), is linked
   instead of copied again.
+- **One at a time:** the KSeF Invoice's row is locked while its copy is made, and its status and copy read
+  again once locked, so two workers (the daily try, an Item's, a Supplier's) never make two.
 - **Lines:** each line's Item is found by the seller's code (the Item's Supplier part number for that
-  Supplier) or by GTIN (an Item Barcode).
+  Supplier) or by GTIN (an Item Barcode), among the enabled Items; its unit (P_8A) is one of the Item's units
+  (units.py), and its quantity and rate are in that unit. A unit not found for certain is said. A unit price
+  with more decimals than a Purchase Invoice's rate holds (its amount would miss the invoice's) is for a
+  person: Needs Review, made by hand.
 - **Receipts and orders:** each line is linked to the Supplier's Purchase Receipt of its Item still to bill,
   the oldest first, else to its Purchase Order still to bill (those the invoice names by number first), when
-  the row's unbilled quantity covers the line's.
+  the row is in the line's unit and its unbilled quantity covers the line's.
 - **VAT** is one Actual row per rate on the connection's input VAT account, with the invoice's own amounts,
   so the VAT is the invoice's to the grosz. Lines are its net values.
 - **Dates:** `bill_date` is the issue date; the posting date is when KSeF gave the invoice its number (when
@@ -35,13 +41,16 @@ make it again from the KSeF Invoice once its copy is cancelled or deleted.
 Corrections, advance invoices and their settlements are left for a person (Needs Review) for now.
 """
 
+import re
 from collections import defaultdict
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, getdate, strip_html, today
+from frappe.model.meta import get_field_precision
+from frappe.utils import cint, cstr, flt, getdate, strip_html, today
 
-from ksef_bridge.utils import normalise_nip
+from ksef_bridge.units import UnitNotFound, find_unit
+from ksef_bridge.utils import TRANSIENT_ERRORS, normalise_nip
 from ksef_bridge.white_list import is_account_on_white_list, normalise_account
 
 KSEF_INVOICE = "KSeF Invoice"
@@ -90,14 +99,33 @@ def try_make(doc, by_hand: bool = False) -> str | None:
 	Copy a KSeF Invoice into its Purchase Invoice (or link the one made by hand): submitted when made on its
 	own, a draft when `by_hand`. One whose seller is no one Supplier is No Supplier; one that couldn't be
 	submitted, made on its own, is Not Copied; one that can't be copied is Needs Review; each with the reason.
-	An ignored one stays ignored, and one set aside (Storing Failed) is stored in full first.
+	An ignored one stays ignored, and one set aside (Storing Failed) is stored in full first. Made on its own,
+	only one still waiting (New, No Supplier, Not Copied) is made: another worker may have made it since it was
+	listed.
 	"""
+	# One worker at a time per KSeF Invoice, the lock held until the job commits. What it is now is read with
+	# the lock: a plain read sees the transaction's snapshot, older than a copy another worker just committed
+	now = frappe.db.get_value(
+		KSEF_INVOICE,
+		doc.name,
+		["status", "status_reason", "purchase_invoice", "bank_account_check"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not now:
+		return None
+	doc.update(now)
 	if doc.status in (IGNORED, STORING_FAILED):
+		return None
+	if not by_hand and doc.status not in TO_MAKE:
 		return None
 	savepoint = "ksef_make_purchase_invoice"
 	frappe.db.savepoint(savepoint)
 	try:
 		return make_purchase_invoice_of(doc, by_hand)
+	except TRANSIENT_ERRORS:
+		# The transaction is lost: the job rolls it back, and the invoice is tried again
+		raise
 	except (DraftError, frappe.ValidationError) as error:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.clear_messages()
@@ -110,18 +138,20 @@ def try_make(doc, by_hand: bool = False) -> str | None:
 		if (doc.status, doc.status_reason) != (values["status"], values["status_reason"]):
 			doc.db_set(values)
 		return None
+	except Exception:
+		# Whatever failed, nothing made on its own stays: no draft is left behind
+		frappe.db.rollback(save_point=savepoint)
+		raise
 
 
 def get_current_purchase_invoice(doc) -> str | None:
 	"""
-	The copy of a KSeF Invoice that still stands: the one it links to, unless cancelled or deleted
+	The copy of a KSeF Invoice that still stands: the one it links to, unless cancelled or deleted. Read as
+	committed (a locking read), not as the transaction's snapshot: another worker may have just made it.
 	"""
 	if doc.purchase_invoice and frappe.db.get_value(
-		"Purchase Invoice", doc.purchase_invoice, "docstatus"
-	) in (
-		0,
-		1,
-	):
+		"Purchase Invoice", doc.purchase_invoice, "docstatus", for_update=True
+	) in (0, 1):
 		return doc.purchase_invoice
 	return None
 
@@ -134,6 +164,12 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 	"""
 	if current := get_current_purchase_invoice(doc):
 		return current
+	# A Purchase Invoice that carries its KSeF number, a draft included, is its copy: never a second
+	if existing := frappe.db.get_value(
+		"Purchase Invoice", {"ksef_number": doc.name, "docstatus": ("<", 2)}, for_update=True
+	):
+		link_purchase_invoice(doc, existing)
+		return existing
 
 	suppliers = find_suppliers_by_nip(doc.seller_nip)
 	if len(suppliers) != 1:
@@ -166,18 +202,33 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 	lines = [line for line in doc.items if not line.before_correction]
 	if not lines:
 		raise DraftError(_("The invoice has no lines"))
-	# An Item picked on a line before KSeF Invoices were read-only still counts
-	items = {line.name: line.item or find_item(supplier, line) for line in lines}
-	if not by_hand and (
-		unmatched := [describe_unmatched_line(line, supplier) for line in lines if not items[line.name]]
-	):
-		raise NotSubmittable(describe_not_made(unmatched))
+	# A price the Purchase Invoice can't hold: for a person, and not tried again, as no data of ERPNext's fixes it
+	notes = check_unit_prices(doc, lines)
+	if notes and not by_hand:
+		raise DraftError(describe_made_by_hand(notes))
 
-	purchase_invoice, notes = make_purchase_invoice(doc, connection, supplier, lines, items)
-	notes.extend(check_totals(doc, purchase_invoice))
-	if currency_note := check_currency(doc):
-		notes.append(currency_note)
+	# An Item picked on a line before KSeF Invoices were read-only still counts, while enabled
+	picked = get_enabled_items([line.item for line in lines if line.item])
+	items = {line.name: line.item if line.item in picked else find_item(supplier, line) for line in lines}
+	units, unit_notes = find_units(lines, items)
+	if not by_hand and (
+		problems := [describe_unmatched_line(line, supplier) for line in lines if not items[line.name]]
+		+ list(unit_notes.values())
+	):
+		raise NotSubmittable(describe_not_made(problems))
+
+	# Asked before the Purchase Invoice is inserted, so that no lock its insert takes is held while the VAT
+	# white list answers
 	bank_account_check = check_bank_account(doc, supplier)
+	currency_note = check_currency(doc)
+
+	purchase_invoice, made_notes = make_purchase_invoice(
+		doc, connection, supplier, lines, items, units, unit_notes
+	)
+	notes.extend(made_notes)
+	notes.extend(check_totals(doc, purchase_invoice))
+	if currency_note:
+		notes.append(currency_note)
 	if bank_account_check:
 		notes.append(bank_account_check)
 
@@ -213,6 +264,56 @@ def describe_not_made(notes: list[str]) -> str:
 	return "\n".join([heading, *notes])
 
 
+def describe_made_by_hand(notes: list[str]) -> str:
+	heading = _("No Purchase Invoice made: make it here by hand, and give its lines the invoice's amounts")
+	return "\n".join([heading, *notes])
+
+
+def check_unit_prices(doc, lines: list) -> list[str]:
+	"""
+	What is said of the lines whose unit price has more decimals than a Purchase Invoice's rate holds: ERPNext
+	rounds the rate, so the line's amount, and the totals, would miss the invoice's
+	"""
+	meta = frappe.get_meta("Purchase Invoice Item")
+	rate_precision = get_field_precision(meta.get_field("rate"), currency=doc.currency)
+	amount_precision = get_field_precision(meta.get_field("amount"), currency=doc.currency)
+	notes = []
+	for line in lines:
+		net_amount = flt(get_net_amount(line), amount_precision)
+		qty = flt(line.qty) or 1
+		amount = flt(flt(net_amount / qty, rate_precision) * qty, amount_precision)
+		if amount != net_amount:
+			notes.append(
+				_(
+					"Line {0}'s unit price, {1}, has more than {2} decimals: copied, its amount would be {3}, "
+					"not the invoice's {4}"
+				).format(
+					line.line_no or line.idx,
+					flt(line.net_rate) or flt(net_amount / qty, 6),
+					rate_precision,
+					amount,
+					net_amount,
+				)
+			)
+	return notes
+
+
+def find_units(lines: list, items: dict) -> tuple[dict, dict]:
+	"""
+	The unit and conversion factor of each line with an Item, and what is said of the lines whose unit isn't
+	found for certain, by line
+	"""
+	units, notes = {}, {}
+	for line in lines:
+		if not (item := items[line.name]):
+			continue
+		try:
+			units[line.name] = find_unit(item, line.unit, line.gtin)
+		except UnitNotFound as error:
+			notes[line.name] = _("Line {0}: {1}").format(line.line_no or line.idx, str(error))
+	return units, notes
+
+
 def describe_unmatched_line(line, supplier: str) -> str:
 	number = line.line_no or line.idx
 	if line.seller_code:
@@ -239,10 +340,14 @@ def submit_purchase_invoice(purchase_invoice) -> None:
 		) from error
 
 
-def make_purchase_invoice(doc, connection, supplier: str, lines: list, items: dict):
+def make_purchase_invoice(
+	doc, connection, supplier: str, lines: list, items: dict, units: dict, unit_notes: dict | None = None
+):
 	"""
 	A draft Purchase Invoice of the lines, inserted, and what is to be said of it. `items` gives each line's
-	Item; a line without one (made by hand) is copied without it, for staff to pick.
+	Item, and `units` its unit and conversion factor; a line without an Item (made by hand) is copied without
+	it, for staff to pick, and one whose unit wasn't found (`unit_notes`, made by hand) in the Item's default,
+	for staff to check.
 	"""
 	purchase_invoice = frappe.new_doc("Purchase Invoice")
 	purchase_invoice.update(
@@ -276,6 +381,8 @@ def make_purchase_invoice(doc, connection, supplier: str, lines: list, items: di
 		row = {"qty": qty, "rate": net_amount / qty, "description": line.description or None}
 		if item := items.get(line.name):
 			row["item_code"] = item
+			if unit := units.get(line.name):
+				row["uom"], row["conversion_factor"] = unit
 		else:
 			row.update(get_row_without_item(doc, line))
 			notes.append(describe_line_without_item(line))
@@ -311,6 +418,11 @@ def make_purchase_invoice(doc, connection, supplier: str, lines: list, items: di
 			item.purchase_receipt = item.pr_detail = item.purchase_order = item.po_detail = None
 		purchase_invoice.insert()
 		notes.append(_("Its receipts and orders couldn't be linked: {0}").format(strip_html(str(error))))
+	for line, row in zip(lines, purchase_invoice.items, strict=True):
+		if line.name in (unit_notes or {}):
+			notes.append(
+				_("{0}. Copied in {1}: check its unit and quantity").format(unit_notes[line.name], row.uom)
+			)
 	return purchase_invoice, notes
 
 
@@ -318,9 +430,11 @@ def link_receipts_and_orders(doc, purchase_invoice, supplier: str) -> list[str]:
 	"""
 	Link each line to the Supplier's Purchase Receipt row of its Item still to bill, the oldest first, and so to
 	that row's Purchase Order; else to the Supplier's Purchase Order row of the Item still to bill, those of
-	the orders the invoice names by number first, then the oldest. Only a row in the line's unit, whose
-	quantity still to bill covers the whole line. A line whose Item has receipts to bill, none covering it, is
-	said, as billing it without them leaves the receipts and Stock Received But Not Billed open.
+	the orders the invoice names by number first, then the oldest. Only a row in the line's unit (ERPNext
+	bills a row only in its own), whose quantity still to bill, in that unit, covers the whole line. A line
+	whose Item has receipts to bill, in any unit, none covering it, is said, as billing it without them leaves
+	the receipts and Stock Received But Not Billed open. A line whose unit isn't known (made by hand) is left
+	for staff.
 	"""
 	notes = []
 	currency = doc.currency or frappe.get_cached_value("Company", doc.company, "default_currency")
@@ -328,7 +442,7 @@ def link_receipts_and_orders(doc, purchase_invoice, supplier: str) -> list[str]:
 	# What this invoice's lines take of each row, as two lines may bill the same one
 	taken = defaultdict(float)
 	for item in purchase_invoice.items:
-		if not item.item_code:
+		if not item.item_code or not item.uom:
 			continue
 		qty = flt(item.qty)
 		filters = {
@@ -336,10 +450,9 @@ def link_receipts_and_orders(doc, purchase_invoice, supplier: str) -> list[str]:
 			"supplier": supplier,
 			"currency": currency,
 			"item_code": item.item_code,
-			"uom": get_buying_uom(item.item_code),
 		}
 		receipts = get_receipt_rows(filters)
-		if row := next((row for row in receipts if covers(row, taken, qty)), None):
+		if row := next((row for row in receipts if row.uom == item.uom and covers(row, taken, qty)), None):
 			item.purchase_receipt, item.pr_detail = row.parent, row.name
 			taken[row.name] += qty
 			if row.purchase_order and row.purchase_order_item:
@@ -349,13 +462,19 @@ def link_receipts_and_orders(doc, purchase_invoice, supplier: str) -> list[str]:
 		if receipts:
 			notes.append(
 				_(
-					"Line {0}: the Purchase Receipts of {1} still to bill ({2}) don't cover its quantity {3}: "
+					"Line {0}: the Purchase Receipts of {1} still to bill ({2}) don't cover its quantity, {3} {4}: "
 					"link them by hand"
-				).format(item.idx, item.item_code, ", ".join(sorted({row.parent for row in receipts})), qty)
+				).format(
+					item.idx,
+					item.item_code,
+					", ".join(sorted({row.parent for row in receipts})),
+					f"{qty:g}",
+					item.uom,
+				)
 			)
 			continue
 		orders = sorted(
-			get_order_rows(filters),
+			get_order_rows({**filters, "uom": item.uom}),
 			key=lambda row: (row.parent not in named_orders, row.transaction_date, row.parent, row.idx),
 		)
 		if row := next((row for row in orders if covers(row, taken, qty)), None):
@@ -393,27 +512,20 @@ def covers(row, taken: dict, qty: float) -> bool:
 	return flt(row.pending - taken[row.name], 6) >= flt(qty, 6)
 
 
-def get_buying_uom(item_code: str) -> str:
-	"""
-	The unit ERPNext gives the item on a Purchase Invoice
-	"""
-	purchase_uom, stock_uom = frappe.get_cached_value("Item", item_code, ["purchase_uom", "stock_uom"])
-	return purchase_uom or stock_uom
-
-
 def get_receipt_rows(filters: dict) -> list:
 	"""
-	The submitted Purchase Receipts' rows of the Item still to bill, the oldest first, each with its quantity
-	still to bill: received, less what was returned and what Purchase Invoices (drafts too) bill
+	The submitted Purchase Receipts' rows of the Item still to bill, in any unit, the oldest first, each with its
+	quantity still to bill, in its unit: received, less what was returned and what Purchase Invoices (drafts
+	too) bill, which ERPNext keeps in the row's unit
 	"""
 	rows = frappe.db.sql(
 		"""
-		select item.name, item.parent, item.qty, item.purchase_order, item.purchase_order_item
+		select item.name, item.parent, item.qty, item.uom, item.purchase_order, item.purchase_order_item
 		from `tabPurchase Receipt Item` item
 		inner join `tabPurchase Receipt` receipt on receipt.name = item.parent
 		where receipt.docstatus = 1 and receipt.is_return = 0 and receipt.status != 'Closed'
 			and receipt.per_billed < 100 and receipt.company = %(company)s and receipt.supplier = %(supplier)s
-			and receipt.currency = %(currency)s and item.item_code = %(item_code)s and item.uom = %(uom)s
+			and receipt.currency = %(currency)s and item.item_code = %(item_code)s
 		order by receipt.posting_date, receipt.posting_time, receipt.name, item.idx
 		""",
 		filters,
@@ -494,10 +606,10 @@ def get_net_amount(line) -> float:
 
 def find_item(supplier: str, line) -> str | None:
 	"""
-	The one Item the seller's code (for this Supplier) or the GTIN names, else None
+	The one enabled Item the seller's code (for this Supplier) or the GTIN names, else None
 	"""
 	if line.seller_code:
-		items = set(
+		items = get_enabled_items(
 			frappe.get_all(
 				"Item Supplier",
 				filters={"parenttype": "Item", "supplier": supplier, "supplier_part_no": line.seller_code},
@@ -507,7 +619,7 @@ def find_item(supplier: str, line) -> str | None:
 		if len(items) == 1:
 			return items.pop()
 	if line.gtin:
-		items = set(
+		items = get_enabled_items(
 			frappe.get_all(
 				"Item Barcode", filters={"parenttype": "Item", "barcode": line.gtin}, pluck="parent"
 			)
@@ -517,32 +629,62 @@ def find_item(supplier: str, line) -> str | None:
 	return None
 
 
+def get_enabled_items(names: list[str]) -> set[str]:
+	if not names:
+		return set()
+	return set(
+		frappe.get_all("Item", filters={"name": ("in", list(set(names))), "disabled": 0}, pluck="name")
+	)
+
+
+def normalise_bill_no(value) -> str:
+	"""
+	An invoice number without case, spaces or separators, its runs of letters and of digits kept apart:
+	"FV/12/2026", "fv 12-2026" and "FV12/2026" are one number, "FV/1/22026" another
+	"""
+	return "/".join(re.findall(r"[^\W\d_]+|\d+", cstr(value).casefold()))
+
+
 def find_purchase_invoice(doc, supplier: str) -> str | None:
 	"""
-	A Purchase Invoice that isn't cancelled and is already this invoice's: by its KSeF number, else the
-	Supplier's with the invoice's number as its bill_no
+	The Supplier's Purchase Invoice that isn't cancelled and has the invoice's number as its bill_no, case,
+	spaces and separators aside: made by hand, before the KSeF invoice was pulled
 	"""
-	if name := frappe.db.get_value("Purchase Invoice", {"ksef_number": doc.name, "docstatus": ("<", 2)}):
-		return name
-	if not doc.invoice_number:
+	number = normalise_bill_no(doc.invoice_number)
+	if not number:
 		return None
-	names = frappe.get_all(
-		"Purchase Invoice",
-		filters={
-			"company": doc.company,
-			"supplier": supplier,
-			"bill_no": doc.invoice_number,
-			"docstatus": ("<", 2),
-		},
-		pluck="name",
-	)
-	if len(names) > 1:
+	filters = {
+		"company": doc.company,
+		"supplier": supplier,
+		"docstatus": ("<", 2),
+		"bill_no": ("is", "set"),
+	}
+	# Only those that have the number's longest run of digits are read
+	if digits := max(re.findall(r"\d+", number), key=len, default=None):
+		filters["bill_no"] = ("like", f"%{digits}%")
+	found = [
+		invoice
+		for invoice in frappe.get_all(
+			"Purchase Invoice", filters=filters, fields=["name", "bill_no", "ksef_number"], order_by="name"
+		)
+		if normalise_bill_no(invoice.bill_no) == number
+	]
+	if len(found) > 1:
 		raise DraftError(
 			_("The Purchase Invoices {0} all have the bill number {1}").format(
-				", ".join(names), doc.invoice_number
+				", ".join(invoice.name for invoice in found), doc.invoice_number
 			)
 		)
-	return names[0] if names else None
+	if not found:
+		return None
+	if found[0].ksef_number:
+		# Another KSeF invoice's: the seller sent two of one number
+		raise DraftError(
+			_("The Purchase Invoice {0} has the bill number {1}, and books the KSeF invoice {2}").format(
+				found[0].name, found[0].bill_no, found[0].ksef_number
+			)
+		)
+	return found[0].name
 
 
 def link_purchase_invoice(doc, name: str) -> None:
@@ -799,19 +941,32 @@ def bank_account_changed(doc, method=None) -> None:
 
 def item_changed(doc, method=None) -> None:
 	"""
-	An Item whose supplier codes or barcodes changed tries again the invoices not copied: a line of theirs may
-	match it now. Any seller's, as a barcode is no one Supplier's.
+	An Item whose supplier codes, barcodes or units changed, or that was enabled or disabled, tries again the
+	invoices not copied: a line of theirs may match it now. Any seller's, as a barcode is no one Supplier's. A
+	new Item only when it has supplier codes or barcodes: else no line can match it, and an import of many
+	would try them all again for each.
 	"""
 	before = doc.get_doc_before_save()
-	if before and get_item_codes(before) == get_item_codes(doc):
+	if before is None:
+		if not any(row.supplier_part_no for row in doc.get("supplier_items") or []) and not any(
+			row.barcode for row in doc.get("barcodes") or []
+		):
+			return
+	elif get_item_codes(before) == get_item_codes(doc):
 		return
 	enqueue_try_again()
 
 
 def get_item_codes(item) -> tuple:
+	"""
+	What of an Item finds a line, and its unit
+	"""
 	return (
 		sorted((row.supplier or "", row.supplier_part_no or "") for row in item.get("supplier_items") or []),
-		sorted(row.barcode or "" for row in item.get("barcodes") or []),
+		sorted((row.barcode or "", row.uom or "") for row in item.get("barcodes") or []),
+		sorted((row.uom or "", flt(row.conversion_factor)) for row in item.get("uoms") or []),
+		item.stock_uom or "",
+		cint(item.disabled),
 	)
 
 

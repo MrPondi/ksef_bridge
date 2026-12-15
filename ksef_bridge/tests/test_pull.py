@@ -75,6 +75,9 @@ class PullTestCase(IntegrationTestCase):
 		self.connection = make_connection(sync_from="2026-12-13")
 		for kind in ("queries", "downloads"):
 			frappe.cache.delete_value(f"ksef_bridge:budget:DEMO:{BUYER_NIP}:{kind}")
+		for kind in (VAT, SPLIT_PAYMENT):
+			ksef_number = read_metadata(kind)["ksefNumber"]
+			frappe.cache.delete_value(f"ksef_bridge:download-failures:DEMO:{BUYER_NIP}:{ksef_number}")
 		# A test's documents are rolled back after it, not committed, and its errors aren't logged: Error Logs
 		# outlive a rollback
 		self.patch(pull, "commit")
@@ -334,6 +337,53 @@ class TestPull(PullTestCase):
 		self.assertIsNone(self.connection.synced_up_to)
 		self.log_error.assert_called_once()
 
+	def test_an_invoice_ksef_wont_give_is_set_aside_after_a_few_runs(self):
+		ksef_number = self.vat["ksefNumber"]
+		self.client.invoices[ksef_number] = KSeFError("KSeF answered 404: no such invoice", 404)
+		# The first runs stop before it: KSeF may give it next time
+		for _run in range(pull.DOWNLOAD_ATTEMPTS - 1):
+			self.client.pages = [page(self.vat, self.split_payment)]
+			message = self.run_pull()
+			self.assertIn("no such invoice", message)
+			self.assertIsNone(self.connection.synced_up_to)
+			self.assertFalse(frappe.db.exists("KSeF Invoice", ksef_number))
+
+		# Then it is set aside, without its XML, and the run goes on past it
+		self.client.pages = [page(self.vat, self.split_payment)]
+		message = self.run_pull()
+		self.assertIn(f"set aside, Storing Failed: {ksef_number}", message)
+		self.assertIn("1 new invoices stored", message)
+		self.assertEqual(self.connection.synced_up_to, self.synced_up_to(HWM))
+		invoice = frappe.get_doc("KSeF Invoice", ksef_number)
+		self.assertEqual(invoice.status, "Storing Failed")
+		self.assertFalse(invoice.xml_file)
+		self.assertIn(f"didn't give its XML, {pull.DOWNLOAD_ATTEMPTS} runs in a row", invoice.status_reason)
+		self.assertIn("no such invoice", invoice.status_reason)
+		self.assertEqual(invoice.invoice_number, "FV/D40A2D/1")
+		self.assertEqual(invoice.xml_hash, self.vat["invoiceHash"])
+
+		# Once KSeF gives it, the next run stores it
+		self.client.invoices[ksef_number] = read_xml(VAT)
+		message = self.run_pull()
+		self.assertIn("1 set aside before stored now", message)
+		invoice.reload()
+		self.assertEqual(invoice.status, "New")
+		self.assertEqual(store.read_xml(invoice), read_xml(VAT))
+
+	def test_what_fails_every_invoice_never_sets_one_aside(self):
+		for error in (
+			KSeFError("KSeF couldn't be reached: timed out"),
+			KSeFError("KSeF answered 503", 503),
+			KSeFError("KSeF answered 401", 401),
+		):
+			self.client.invoices[self.vat["ksefNumber"]] = error
+			for _run in range(pull.DOWNLOAD_ATTEMPTS + 1):
+				self.client.pages = [page(self.vat)]
+				message = self.run_pull()
+				self.assertIn(str(error), message)
+			self.assertFalse(frappe.db.exists("KSeF Invoice", self.vat["ksefNumber"]))
+			self.assertIsNone(self.connection.synced_up_to)
+
 	def test_ksef_asking_to_wait_is_not_an_error(self):
 		self.client.invoices[self.vat["ksefNumber"]] = KSeFRateLimited("KSeF asks to wait 600 seconds", 600)
 		self.client.pages = [page(self.vat)]
@@ -418,6 +468,29 @@ class TestStore(PullTestCase):
 		self.assertIn("couldn't be made", invoice.status_reason)
 		self.assertEqual(len(invoice.items), 3)
 		self.assertTrue(invoice.xml_file)
+		self.log_error.assert_called_once()
+
+	def test_the_database_failing_for_a_moment_while_copying_is_not_the_invoices_fault(self):
+		for error in (frappe.QueryTimeoutError("Lock wait timeout"), frappe.QueryDeadlockError("Deadlock")):
+			with patch.object(purchase_invoice, "process_stored_invoice", side_effect=error):
+				self.assertRaises(
+					type(error), store.store_invoice, self.connection, read_metadata(VAT), read_xml(VAT)
+				)
+			clear_stored_invoices([self.vat["ksefNumber"]])
+
+		# The pull stops before it, for the next run to store it again
+		self.client.pages = [page(self.vat)]
+		with patch.object(
+			purchase_invoice,
+			"process_stored_invoice",
+			side_effect=frappe.QueryTimeoutError("Lock wait timeout"),
+		):
+			message = self.run_pull()
+		self.assertIn("Lock wait timeout", message)
+		self.assertIsNone(self.connection.synced_up_to)
+		self.assertNotEqual(
+			frappe.db.get_value("KSeF Invoice", self.vat["ksefNumber"], "status"), "Needs Review"
+		)
 		self.log_error.assert_called_once()
 
 	def test_the_stored_hook_is_called_and_one_that_fails_is_logged(self):

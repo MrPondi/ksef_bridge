@@ -1,11 +1,12 @@
 """
-Small helpers shared by the app: NIPs, and KSeF's moments in time
+Small helpers shared by the app: NIPs, KSeF's moments in time, and the database errors that pass
 """
 
 import re
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
+import frappe
 from frappe.utils import cstr, get_system_timezone
 
 NIP_WEIGHTS = (6, 5, 7, 2, 3, 4, 5, 6, 7)
@@ -75,3 +76,8 @@ def to_ksef_datetime(moment: datetime) -> str:
 	An aware datetime as KSeF takes it: ISO 8601 in UTC, with milliseconds
 	"""
 	return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+# The database failing for a moment (a deadlock, a lock waited for too long): never taken for the invoice's
+# fault. The transaction is lost, so the job stops, rolled back, and the invoice is tried again.
+TRANSIENT_ERRORS = (frappe.QueryDeadlockError, frappe.QueryTimeoutError)
