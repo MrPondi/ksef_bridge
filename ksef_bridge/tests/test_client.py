@@ -10,9 +10,18 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 from frappe.tests import IntegrationTestCase
+from frappe.utils import today
 
-from ksef_bridge.client import KSeFAuthenticationError, KSeFClient, KSeFError, KSeFRateLimited
+from ksef_bridge import white_list
+from ksef_bridge.client import (
+	KSeFAuthenticationError,
+	KSeFClient,
+	KSeFError,
+	KSeFIntegrationsOff,
+	KSeFRateLimited,
+)
 from ksef_bridge.tests.fixtures import BUYER_NIP, make_token
+from ksef_bridge.utils import IntegrationsOff, integrations_live
 
 TOKEN = make_token()
 DATA = frappe.get_app_path("ksef_bridge", "tests", "data")
@@ -350,3 +359,44 @@ class TestGuard(IntegrationTestCase):
 
 	def test_test_is_no_environment(self):
 		self.assertRaises(KSeFError, KSeFClient, "TEST", BUYER_NIP, TOKEN)
+
+	def test_a_site_whose_integrations_are_off_never_reaches_ksef(self):
+		client = KSeFClient("DEMO", BUYER_NIP, TOKEN)
+		client.forget_tokens()
+		# As a live test may reach DEMO: only the site's switch stops it, before the network
+		frappe.flags.live_test = True
+		self.addCleanup(frappe.flags.pop, "live_test", None)
+		with (
+			patch.dict(frappe.conf, {"integrations_live": 0}),
+			patch.object(httpx.HTTPTransport, "handle_request", side_effect=AssertionError("reached KSeF")),
+		):
+			with self.assertRaisesRegex(KSeFIntegrationsOff, "integrations are off"):
+				client.authenticate()
+			with self.assertRaisesRegex(KSeFIntegrationsOff, "integrations are off"):
+				client.get_invoice("5265877635-20261213-0100A0A0A0A0-0A")
+
+
+class TestIntegrationsLive(IntegrationTestCase):
+	def test_it_is_off_unless_the_site_config_sets_it(self):
+		for value, expected in (
+			(None, False),
+			(0, False),
+			("0", False),
+			("", False),
+			(1, True),
+			("1", True),
+			(True, True),
+			("true", True),
+		):
+			with patch.dict(frappe.conf, {"integrations_live": value}):
+				self.assertIs(integrations_live(), expected, value)
+
+	def test_the_white_list_isnt_asked_while_it_is_off(self):
+		frappe.flags.live_test = True
+		self.addCleanup(frappe.flags.pop, "live_test", None)
+		with (
+			patch.dict(frappe.conf, {"integrations_live": 0}),
+			patch.object(white_list.httpx, "get", side_effect=AssertionError("asked the white list")),
+		):
+			with self.assertRaisesRegex(IntegrationsOff, "integrations are off"):
+				white_list.is_account_on_white_list(BUYER_NIP, "61109010140000071219812874", today())

@@ -13,6 +13,11 @@ KSeF's limits are strict (`limity/limity-api.md`, the same on DEMO as on PROD): 
 of queries and downloads per environment and NIP in Redis, spaced apart, and stops when it is spent, for the
 next run to carry on from the last invoice stored. A run that fails stops there too, rolled back and logged.
 
+A site whose site config doesn't set `integrations_live` (one restored or copied from another) pulls
+nothing: the hourly run skips quietly, saying so once in the log. A run that ends having asked KSeF (all of
+it, or until the hour's budget is spent) is the connection's last successful pull (`last_successful_pull_on`),
+which `status.py` flags once it is old.
+
 One invoice that can't be stored doesn't stop the pull: it is set aside (`store.set_aside`, a KSeF Invoice
 Storing Failed, with the error and its XML), logged, and the run goes on past it. So is one whose XML KSeF
 refuses DOWNLOAD_ATTEMPTS runs in a row, without it. Each run first tries again the invoices set aside
@@ -44,12 +49,15 @@ from ksef_bridge.store import (
 from ksef_bridge.utils import (
 	TRANSIENT_ERRORS,
 	from_system_datetime,
+	integrations_live,
+	integrations_off_message,
 	parse_ksef_datetime,
 	to_ksef_datetime,
 	to_system_datetime,
 )
 
 CONNECTION = "KSeF Connection"
+SERVICE = "KSeF"
 WINDOW_DAYS = 90
 PAGE_SIZE = 250
 JOB_TIMEOUT = 1800
@@ -91,9 +99,18 @@ class InvoiceNotStored(Exception):
 
 def pull_all() -> None:
 	"""
-	The hourly pull: a job for each enabled KSeF Connection
+	The hourly pull: a job for each enabled KSeF Connection, unless the site's integrations are off
 	"""
-	for name in frappe.get_all(CONNECTION, filters={"enabled": 1}, pluck="name"):
+	names = frappe.get_all(CONNECTION, filters={"enabled": 1}, pluck="name")
+	if names and not integrations_live():
+		# Quietly, once a run: a site restored or copied from another calls no outside service
+		frappe.logger("ksef_bridge").info(
+			_("{0}: the hourly pull of {1} is skipped").format(
+				integrations_off_message(SERVICE), ", ".join(names)
+			)
+		)
+		return
+	for name in names:
 		enqueue_pull(name)
 
 
@@ -116,6 +133,10 @@ def pull(connection: str) -> str:
 	doc = frappe.get_doc(CONNECTION, connection)
 	if not doc.enabled:
 		return _("The KSeF Connection is disabled")
+	if not integrations_live():
+		message = integrations_off_message(SERVICE)
+		frappe.logger("ksef_bridge").info(f"{connection}: {message}")
+		return message
 	if doc.token_valid_to and getdate(doc.token_valid_to) < getdate(today()):
 		message = _("The KSeF token expired on {0}: paste a new one").format(
 			frappe.format(doc.token_valid_to, "Date")
@@ -124,11 +145,15 @@ def pull(connection: str) -> str:
 		return message
 
 	puller = Puller(doc, KSeFClient.from_connection(doc))
+	succeeded = False
 	try:
 		puller.run()
 		message = puller.describe()
+		succeeded = True
 	except BudgetSpent as error:
+		# KSeF answered all this hour's requests: the next run carries on
 		message = puller.describe(str(error))
+		succeeded = True
 	except KSeFRateLimited as error:
 		message = puller.describe(str(error))
 	except (KSeFError, InvoiceNotStored) as error:
@@ -147,7 +172,7 @@ def pull(connection: str) -> str:
 			reference_name=connection,
 		)
 		message = puller.describe(repr(error))
-	set_pull_result(doc, message)
+	set_pull_result(doc, message, succeeded)
 	return message
 
 
@@ -163,13 +188,12 @@ def rollback() -> None:
 	frappe.db.rollback()
 
 
-def set_pull_result(doc, message: str) -> None:
-	frappe.db.set_value(
-		CONNECTION,
-		doc.name,
-		{"last_pull_on": now_datetime(), "last_pull_message": message},
-		update_modified=False,
-	)
+def set_pull_result(doc, message: str, succeeded: bool = False) -> None:
+	now = now_datetime()
+	values = {"last_pull_on": now, "last_pull_message": message}
+	if succeeded:
+		values["last_successful_pull_on"] = now
+	frappe.db.set_value(CONNECTION, doc.name, values, update_modified=False)
 	commit()
 
 

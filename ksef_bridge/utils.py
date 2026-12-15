@@ -1,5 +1,6 @@
 """
-Small helpers shared by the app: NIPs, KSeF's moments in time, and the database errors that pass
+Small helpers shared by the app: whether the site may call outside services, NIPs, KSeF's moments in time,
+and the database errors that pass
 """
 
 import re
@@ -7,7 +8,41 @@ from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
 
 import frappe
+from frappe import _
 from frappe.utils import cstr, get_system_timezone
+
+# The site config's switch every app of the bench checks before it calls an outside service
+INTEGRATIONS_LIVE = "integrations_live"
+
+
+class IntegrationsOff(Exception):
+	"""
+	The site calls no outside service: its `integrations_live` isn't set
+	"""
+
+
+def integrations_live() -> bool:
+	"""
+	Whether this site may call outside services (KSeF, the VAT white list): only when its site config sets
+	`integrations_live` (`bench --site <site> set-config integrations_live 1`). Off unless set, so a site
+	restored or copied from another never does.
+	"""
+	return cstr(frappe.conf.get(INTEGRATIONS_LIVE)).strip().lower() in ("1", "true", "yes", "on")
+
+
+def integrations_off_message(service: str) -> str:
+	return _(
+		"{0} isn't called: integrations are off on this site (its site config doesn't set integrations_live)"
+	).format(service)
+
+
+def require_integrations_live(service: str) -> None:
+	"""
+	Raise IntegrationsOff, saying so, unless the site may call outside services
+	"""
+	if not integrations_live():
+		raise IntegrationsOff(integrations_off_message(service))
+
 
 NIP_WEIGHTS = (6, 5, 7, 2, 3, 4, 5, 6, 7)
 # KSeF writes fractions of a second with up to 7 digits; Python reads 6

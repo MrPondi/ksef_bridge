@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_days, today
+from frappe.utils import add_days, getdate, today
 
 from ksef_bridge.client import KSeFAuthenticationError
 from ksef_bridge.ksef_bridge.doctype.ksef_connection import ksef_connection
@@ -27,11 +27,62 @@ class TestKSeFConnection(IntegrationTestCase):
 		frappe.db.savepoint("ksef_connection_test")
 		self.addCleanup(frappe.db.rollback, save_point="ksef_connection_test")
 		self.connection = make_connection()
+		# The site may call KSeF; the client is mocked where it is asked
+		self.integrations_live = self.patch(ksef_connection, "integrations_live", return_value=True)
+
+	def patch(self, target, attribute, **kwargs):
+		patcher = patch.object(target, attribute, **kwargs)
+		mock = patcher.start()
+		self.addCleanup(patcher.stop)
+		return mock
 
 	def test_the_token_says_its_reference_and_expiry(self):
 		self.assertEqual(self.connection.token_reference, "20261201-EC-0000000000-0000000000-00")
 		self.assertEqual(str(self.connection.token_valid_to), "2027-12-13")
+		self.assertTrue(self.connection.token_valid_to_read)
 		self.assertEqual(self.connection.get_password("ksef_token"), make_token())
+
+	def test_a_token_without_its_expiry_needs_one_entered(self):
+		self.connection.ksef_token = make_token(expires=None)
+		# The last day read from the token before isn't this one's
+		self.assertRaisesRegex(
+			frappe.ValidationError, "Enter the KSeF token's Valid To", self.connection.save
+		)
+
+		self.connection.reload()
+		self.connection.ksef_token = make_token(expires=None)
+		self.connection.token_valid_to = "2027-03-31"
+		self.connection.save()
+		self.assertEqual(getdate(self.connection.token_valid_to), getdate("2027-03-31"))
+		self.assertFalse(self.connection.token_valid_to_read)
+
+		# Entered, it may be corrected without pasting the token again, but not to a day gone
+		self.connection.token_valid_to = "2027-04-30"
+		self.connection.save()
+		self.connection.token_valid_to = "2026-01-01"
+		self.assertRaisesRegex(frappe.ValidationError, "expired", self.connection.save)
+
+	def test_a_new_connection_with_a_token_without_its_expiry_needs_one(self):
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"Enter the KSeF token's Valid To",
+			make_connection,
+			ksef_token=make_token(expires=None),
+		)
+		connection = make_connection(ksef_token=make_token(expires=None), token_valid_to="2027-03-31")
+		self.assertEqual(getdate(connection.token_valid_to), getdate("2027-03-31"))
+
+	def test_a_connection_saved_before_without_an_expiry_needs_one_once_saved_again(self):
+		self.connection.db_set({"token_valid_to": None, "token_valid_to_read": 0})
+		self.connection.reload()
+		self.connection.log_all_requests = 1
+		self.assertRaisesRegex(
+			frappe.ValidationError, "Enter the KSeF token's Valid To", self.connection.save
+		)
+		# Disabled, it is saved as it is
+		self.connection.reload()
+		self.connection.enabled = 0
+		self.connection.save()
 
 	def test_a_token_of_another_nip_is_refused(self):
 		self.connection.ksef_token = make_token(SELLER_NIP)
@@ -69,12 +120,16 @@ class TestKSeFConnection(IntegrationTestCase):
 	def test_test_connection_says_how_long_the_token_lasts(self):
 		client = MagicMock()
 		client.get_token_status.return_value = {"status": "Active", "validTo": "2027-06-30T00:00:00+00:00"}
+		self.connection.db_set("token_valid_to_read", 0)
 		with patch.object(ksef_connection.KSeFClient, "from_connection", return_value=client):
 			result = ksef_connection.test_connection(self.connection.name)
 		self.assertTrue(result["ok"])
 		self.assertIn("valid until", result["message"])
 		self.assertEqual(
-			str(frappe.db.get_value("KSeF Connection", self.connection.name, "token_valid_to")), "2027-06-30"
+			frappe.db.get_value(
+				"KSeF Connection", self.connection.name, ["token_valid_to", "token_valid_to_read"]
+			),
+			(getdate("2027-06-30"), 1),
 		)
 
 		client.authenticate.side_effect = KSeFAuthenticationError("KSeF refused the authentication: 450")
@@ -82,20 +137,29 @@ class TestKSeFConnection(IntegrationTestCase):
 			result = ksef_connection.test_connection(self.connection.name)
 		self.assertEqual(result, {"ok": False, "message": "KSeF refused the authentication: 450"})
 
-	def test_managers_are_reminded_of_a_token_about_to_expire(self):
-		self.connection.db_set("token_valid_to", add_days(today(), 7))
-		with patch.object(frappe, "sendmail") as sendmail:
-			ksef_connection.notify_expiring_tokens()
-		self.assertTrue(
-			frappe.db.exists(
-				"Notification Log",
-				{"document_type": "KSeF Connection", "document_name": self.connection.name},
-			)
-		)
-		if sendmail.called:
-			self.assertIn("expires in 7 days", sendmail.call_args.kwargs["subject"])
+	def test_a_site_whose_integrations_are_off_asks_ksef_nothing(self):
+		self.integrations_live.return_value = False
+		with patch.object(ksef_connection.KSeFClient, "from_connection") as from_connection:
+			result = ksef_connection.test_connection(self.connection.name)
+		from_connection.assert_not_called()
+		self.assertFalse(result["ok"])
+		self.assertIn("integrations are off", result["message"])
 
-		self.connection.db_set("token_valid_to", add_days(today(), 8))
-		frappe.db.delete("Notification Log", {"document_name": self.connection.name})
-		ksef_connection.notify_expiring_tokens()
-		self.assertFalse(frappe.db.exists("Notification Log", {"document_name": self.connection.name}))
+		with patch("ksef_bridge.pull.enqueue_pull") as enqueue_pull:
+			self.assertRaisesRegex(
+				frappe.ValidationError,
+				"integrations are off",
+				ksef_connection.fetch_now,
+				self.connection.name,
+			)
+			enqueue_pull.assert_not_called()
+			self.integrations_live.return_value = True
+			ksef_connection.fetch_now(self.connection.name)
+			enqueue_pull.assert_called_once_with(self.connection.name)
+
+	def test_the_form_shows_what_needs_someone(self):
+		self.connection.db_set("token_valid_to", add_days(today(), 3))
+		doc = frappe.get_doc("KSeF Connection", self.connection.name)
+		doc.run_method("onload")
+		alerts = doc.get_onload().alerts
+		self.assertIn("token_expiring", [alert["code"] for alert in alerts])

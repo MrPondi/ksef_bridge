@@ -27,6 +27,7 @@ from ksef_bridge.tests.fixtures import (
 	read_metadata,
 	read_xml,
 )
+from ksef_bridge.utils import IntegrationsOff
 
 # Sellers' NIPs made up for the tests (their check digits right), as data/'s are
 OTHER_NIP = "7315820007"
@@ -210,6 +211,12 @@ class TestMaking(PurchaseInvoiceTestCase):
 		make_bank_account()
 		self.white_list.return_value = False
 		self.assertNotMade(self.store(), "isn't on the VAT white list")
+
+	def test_a_site_whose_integrations_are_off_asks_no_white_list_and_makes_none(self):
+		make_items()
+		make_bank_account()
+		self.white_list.side_effect = IntegrationsOff("The VAT white list isn't called")
+		self.assertNotMade(self.store(), "isn't checked on the VAT white list: integrations are off")
 
 	def test_totals_that_differ_make_none(self):
 		make_items()

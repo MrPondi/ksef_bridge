@@ -16,12 +16,14 @@
   "token_reference",
   "column_break_token",
   "token_valid_to",
+  "token_valid_to_read",
   "log_all_requests",
   "pull_section",
   "sync_from",
   "synced_up_to",
   "column_break_pull",
   "last_pull_on",
+  "last_successful_pull_on",
   "last_pull_message",
   "purchase_section",
   "draft_purchase_invoices",
@@ -70,7 +72,7 @@
    "reqd": 1
   },
   {
-   "description": "A token made in the Ministry's taxpayer app (or with POST /tokens/rev2) for this NIP, with the InvoiceRead permission. Make a new one before this one expires and paste it here; the old one keeps working until then.",
+   "description": "A token made in the Ministry's taxpayer app (or with POST /tokens/rev2) for this NIP, with the InvoiceRead permission. Make a new one before this one expires and paste it here, with its Valid To unless it carries it; the old one keeps working until then.",
    "fieldname": "token_section",
    "fieldtype": "Section Break",
    "label": "KSeF Token"
@@ -92,10 +94,20 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Read from the token itself. Empty for a token made without an expiry",
+   "description": "The token's last day: read from the token when it carries it, or from KSeF by Test Connection. Else copy it from the KSeF portal (the Ministry's taxpayer app lists the tokens with their Valid To): required with a token. The form and the workspace warn 14 days before it, and again 3 days before.",
    "fieldname": "token_valid_to",
    "fieldtype": "Date",
    "label": "Token Valid To",
+   "mandatory_depends_on": "eval:doc.ksef_token",
+   "read_only_depends_on": "eval:doc.token_valid_to_read"
+  },
+  {
+   "default": "0",
+   "description": "Token Valid To was read from the token or from KSeF, not entered",
+   "fieldname": "token_valid_to_read",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Token Valid To Read",
    "read_only": 1
   },
   {
@@ -137,6 +149,14 @@
    "read_only": 1
   },
   {
+   "description": "When a pull last asked KSeF to the end (or until the hour's budget of requests). The workspace flags the connection once no pull has succeeded for 6 hours.",
+   "fieldname": "last_successful_pull_on",
+   "fieldtype": "Datetime",
+   "label": "Last Successful Pull On",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "last_pull_message",
    "fieldtype": "Small Text",
    "label": "Last Pull Message",
@@ -170,7 +190,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-15 12:00:00.000000",
+ "modified": "2026-12-15 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSeF Bridge",
  "name": "KSeF Connection",

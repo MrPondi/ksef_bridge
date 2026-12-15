@@ -6,8 +6,10 @@ them all. Run them with the secrets of development/live-tests.env (development/C
 
 	docker exec --env-file development/live-tests.env -e LIVE_TESTS=1 ... bench run-tests --app ksef_bridge
 
-They work inside the test's transaction like the others, so nothing they make is kept, and they never reach
-a production service: the client refuses KSeF's PROD under a test.
+They need the site's `integrations_live` on (`bench --site <site> set-config integrations_live 1`), as the
+app calls no outside service without it; with LIVE_TESTS=1 and it off, they fail saying so. They work inside
+the test's transaction like the others, so nothing they make is kept, and they never reach a production
+service: the client refuses KSeF's PROD under a test.
 """
 
 import os
@@ -15,6 +17,8 @@ import unittest
 
 import frappe
 from frappe.tests import IntegrationTestCase
+
+from ksef_bridge.utils import INTEGRATIONS_LIVE, integrations_live
 
 SWITCH = "LIVE_TESTS"
 
@@ -38,6 +42,11 @@ class LiveTestCase(IntegrationTestCase):
 		missing = [name for name in cls.secrets if not os.environ.get(name)]
 		if missing:
 			raise unittest.SkipTest(f"A live test without its secrets: {', '.join(missing)}")
+		if not integrations_live():
+			raise AssertionError(
+				f"{SWITCH}=1, but the site's {INTEGRATIONS_LIVE} is off, and the app calls no outside service "
+				f"without it: bench --site {frappe.local.site} set-config {INTEGRATIONS_LIVE} 1"
+			)
 		super().setUpClass()
 		# What lets the app's clients through their guard against tests reaching a service
 		frappe.flags.live_test = True

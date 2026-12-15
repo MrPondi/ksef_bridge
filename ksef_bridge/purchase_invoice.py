@@ -57,7 +57,7 @@ from frappe.model.meta import get_field_precision
 from frappe.utils import cint, cstr, flt, getdate, strip_html, today
 
 from ksef_bridge.units import UnitNotFound, find_unit
-from ksef_bridge.utils import TRANSIENT_ERRORS, normalise_nip
+from ksef_bridge.utils import TRANSIENT_ERRORS, IntegrationsOff, normalise_nip
 from ksef_bridge.white_list import is_account_on_white_list, normalise_account
 
 KSEF_INVOICE = "KSeF Invoice"
@@ -882,7 +882,16 @@ def check_bank_account(doc, supplier: str) -> str | None:
 		)
 	elif account not in known:
 		notes.append(_("{0} isn't one of the Supplier's bank accounts").format(doc.bank_account))
-	on_white_list = is_account_on_white_list(normalise_nip(doc.seller_nip), account, today())
+	try:
+		on_white_list = is_account_on_white_list(normalise_nip(doc.seller_nip), account, today())
+	except IntegrationsOff:
+		# A site that calls no outside service (integrations_live): the invoice is tried again once it does
+		notes.append(
+			_("{0} isn't checked on the VAT white list: integrations are off on this site").format(
+				doc.bank_account
+			)
+		)
+		return "\n".join(notes)
 	if on_white_list is False:
 		notes.append(
 			_("{0} isn't on the VAT white list for the NIP {1}").format(doc.bank_account, doc.seller_nip)
