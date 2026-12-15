@@ -27,6 +27,7 @@ from ksef_bridge.tests.fixtures import (
 	read_metadata,
 	read_xml,
 )
+from ksef_bridge.utils import IntegrationsOff
 
 # Sellers' NIPs made up for the tests (their check digits right), as data/'s are
 OTHER_NIP = "7315820007"
@@ -50,6 +51,8 @@ class PurchaseInvoiceTestCase(IntegrationTestCase):
 		self.white_list = self.patch(purchase_invoice, "is_account_on_white_list", return_value=True)
 		self.log_error = self.patch(frappe, "log_error")
 		self.enqueue = self.patch(frappe, "enqueue")
+		# The site may ask the VAT white list (its site config's integrations_live): it is mocked
+		self.integrations_live = self.patch(purchase_invoice, "integrations_live", return_value=True)
 
 	def patch(self, target, attribute, **kwargs):
 		patcher = patch.object(target, attribute, **kwargs)
@@ -210,6 +213,12 @@ class TestMaking(PurchaseInvoiceTestCase):
 		make_bank_account()
 		self.white_list.return_value = False
 		self.assertNotMade(self.store(), "isn't on the VAT white list")
+
+	def test_a_site_whose_integrations_are_off_asks_no_white_list_and_makes_none(self):
+		make_items()
+		make_bank_account()
+		self.white_list.side_effect = IntegrationsOff("The VAT white list isn't called")
+		self.assertNotMade(self.store(), "isn't checked on the VAT white list: integrations are off")
 
 	def test_totals_that_differ_make_none(self):
 		make_items()
@@ -403,6 +412,30 @@ class TestTryingAgain(PurchaseInvoiceTestCase):
 		invoice.reload()
 		self.assertEqual((invoice.status, invoice.status_reason), ("Copied", None))
 		self.assertEqual(frappe.db.get_value("Purchase Invoice", invoice.purchase_invoice, "docstatus"), 1)
+
+	def test_the_jobs_that_copy_on_their_own_skip_while_integrations_are_off(self):
+		make_items()
+		make_bank_account()
+		self.white_list.side_effect = IntegrationsOff("The VAT white list isn't called")
+		invoice = self.store()
+		self.assertNotMade(invoice, "integrations are off")
+		modified = frappe.db.get_value("KSeF Invoice", invoice.name, "modified")
+
+		self.integrations_live.return_value = False
+		self.white_list.reset_mock()
+		with patch.object(purchase_invoice, "skipped") as skipped:
+			purchase_invoice.try_again()
+			purchase_invoice.pick_up_waiting()
+			purchase_invoice.pick_up_seller(SELLER_NIP)
+		self.assertEqual(skipped.call_count, 3)
+		self.white_list.assert_not_called()
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "modified"), modified)
+
+		# Once on, the daily try copies it
+		self.integrations_live.return_value = True
+		self.white_list.side_effect = None
+		purchase_invoice.try_again()
+		self.assertSubmitted(invoice)
 
 	def test_items_given_the_sellers_codes_try_it_again(self):
 		make_items(with_supplier_codes=False)

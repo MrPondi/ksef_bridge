@@ -85,6 +85,8 @@ class PullTestCase(IntegrationTestCase):
 		self.patch(pull, "sleep")
 		self.patch(pull, "get_now", return_value=parse_ksef_datetime("2026-12-13T13:00:00Z"))
 		self.log_error = self.patch(frappe, "log_error")
+		# The site may call KSeF (its site config's integrations_live): KSeF is the FakeClient
+		self.patch(pull, "integrations_live", return_value=True)
 		self.vat = read_metadata(VAT)
 		self.split_payment = read_metadata(SPLIT_PAYMENT)
 		self.client = FakeClient(
@@ -397,10 +399,60 @@ class TestPull(PullTestCase):
 		self.assertIn("expired", message)
 		self.assertEqual(self.client.queries, [])
 
+	def test_an_expiry_entered_by_hand_warns_but_doesnt_stop_the_pull(self):
+		# Entered by hand, it may be wrong: KSeF says whether the token holds
+		self.connection.db_set({"token_valid_to": "2026-01-01", "token_valid_to_read": 0})
+		self.client.pages = [page(self.vat)]
+		message = self.run_pull()
+		self.assertIn("1 new invoices stored", message)
+		self.assertTrue(self.client.queries)
+
 	def test_pull_all_queues_the_enabled_connections(self):
 		with patch.object(pull, "enqueue_pull") as enqueue_pull:
 			pull.pull_all()
 		self.assertIn(self.connection.name, [call.args[0] for call in enqueue_pull.call_args_list])
+
+	def test_a_site_whose_integrations_are_off_pulls_nothing_quietly(self):
+		self.client.pages = [page(self.vat)]
+		with (
+			patch.object(pull, "integrations_live", return_value=False),
+			patch.object(pull, "enqueue_pull") as enqueue_pull,
+			patch.object(pull.KSeFClient, "from_connection") as from_connection,
+			patch.object(pull, "skipped") as skipped,
+		):
+			pull.pull_all()
+			message = self.run_pull()
+		enqueue_pull.assert_not_called()
+		from_connection.assert_not_called()
+		self.assertEqual(skipped.call_count, 2)
+		self.assertIn("integrations are off", message)
+		self.assertEqual(self.client.queries, [])
+		self.log_error.assert_not_called()
+		# Nothing written: the connection says what its last real pull did
+		self.assertIsNone(self.connection.last_pull_on)
+
+	def test_a_pull_that_asked_ksef_to_the_end_is_the_last_successful_one(self):
+		self.client.pages = [page(self.vat)]
+		self.run_pull()
+		self.assertTrue(self.connection.last_successful_pull_on)
+		self.assertEqual(self.connection.last_successful_pull_on, self.connection.last_pull_on)
+
+	def test_a_pull_that_stopped_isnt_successful(self):
+		self.connection.db_set("last_successful_pull_on", "2026-12-13 08:00:00")
+		self.client.invoices[self.vat["ksefNumber"]] = KSeFError("KSeF couldn't be reached: timeout")
+		self.client.pages = [page(self.vat)]
+		message = self.run_pull()
+		self.assertIn("couldn't be reached", message)
+		self.assertEqual(str(self.connection.last_successful_pull_on), "2026-12-13 08:00:00")
+		self.assertNotEqual(self.connection.last_pull_on, self.connection.last_successful_pull_on)
+
+	def test_a_pull_that_spent_the_hours_budget_is_successful(self):
+		self.connection.db_set("last_successful_pull_on", "2026-12-13 08:00:00")
+		with patch.dict(pull.LIMITS, {"DEMO": Limits(18, 60, 0, 1)}):
+			self.client.pages = [page(self.vat, self.split_payment)]
+			message = self.run_pull()
+		self.assertIn("1 invoices are the most one run downloads", message)
+		self.assertEqual(self.connection.last_successful_pull_on, self.connection.last_pull_on)
 
 
 class TestStore(PullTestCase):

@@ -2,21 +2,20 @@
 # For license information, please see license.txt
 
 """
-A company's connection to KSeF: its context (the NIP), its KSeF token, the pull's state, and whether its
-invoices become Purchase Invoices
+A company's connection to KSeF: its context (the NIP), its KSeF token and the token's last day, the pull's
+state, and whether its invoices become Purchase Invoices. What needs someone about it (the token about to
+expire, no pull succeeding) is `ksef_bridge.status`'s, shown on the form and in the workspace.
 """
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_days, cint, date_diff, getdate, today
+from frappe.utils import date_diff, getdate, today
 
 from ksef_bridge.client import KSeFClient, KSeFError
 from ksef_bridge.ksef_token import parse_token
-from ksef_bridge.utils import is_valid_nip, normalise_nip
-
-# Days before the token's last day on which System and Accounts Managers are reminded
-REMINDER_DAYS = (30, 14, 7, 3, 1, 0)
+from ksef_bridge.status import get_alerts
+from ksef_bridge.utils import integrations_live, integrations_off_message, is_valid_nip, normalise_nip
 
 
 class KSeFConnection(Document):
@@ -36,12 +35,14 @@ class KSeFConnection(Document):
 		ksef_token: DF.Password | None
 		last_pull_message: DF.SmallText | None
 		last_pull_on: DF.Datetime | None
+		last_successful_pull_on: DF.Datetime | None
 		log_all_requests: DF.Check
 		nip: DF.Data
 		sync_from: DF.Date
 		synced_up_to: DF.Datetime | None
 		token_reference: DF.Data | None
 		token_valid_to: DF.Date | None
+		token_valid_to_read: DF.Check
 	# end: auto-generated types
 
 	def validate(self):
@@ -57,6 +58,9 @@ class KSeFConnection(Document):
 			if account_company != self.company:
 				frappe.throw(_("The input VAT account must be one of {0}").format(self.company))
 
+	def onload(self):
+		self.set_onload("alerts", get_alerts(self))
+
 	def on_trash(self):
 		# Its KSeF Invoices are what KSeF holds: they don't keep their Purchase Invoices from being deleted
 		# (`ignore_links_on_delete`), so they are checked here
@@ -65,23 +69,49 @@ class KSeFConnection(Document):
 
 	def read_token(self):
 		"""
-		Read the reference number, NIP and expiry a newly pasted token carries
+		Read the reference number, NIP and expiry a newly pasted token carries; one that carries no expiry
+		takes the Valid To entered in the same save, as the KSeF portal shows it, never the token before's. An enabled connection with a token
+		needs its last day, so the form and the workspace can warn before it.
 		"""
 		token = (self.ksef_token or "").strip()
-		if not token or set(token) == {"*"}:
-			return
-		self.ksef_token = token
-		info = parse_token(token)
-		if info.context_type == "nip" and info.context_value != self.nip:
+		new_token = bool(token) and set(token) != {"*"}
+		before = self.get_doc_before_save()
+		valid_to_entered = not before or as_date(before.token_valid_to) != as_date(self.token_valid_to)
+		if new_token:
+			self.ksef_token = token
+			info = parse_token(token)
+			if info.context_type == "nip" and info.context_value != self.nip:
+				frappe.throw(
+					_("The KSeF token was made for the NIP {0}, not {1}").format(info.context_value, self.nip)
+				)
+			self.token_reference = info.reference_number
+			if info.valid_to:
+				self.token_valid_to, self.token_valid_to_read = info.valid_to, 1
+			else:
+				if not valid_to_entered:
+					# The last day of the token before this one, read or entered: not this one's
+					self.token_valid_to = None
+				self.token_valid_to_read = 0
+		if token and self.enabled and not self.token_valid_to:
 			frappe.throw(
-				_("The KSeF token was made for the NIP {0}, not {1}").format(info.context_value, self.nip)
+				_(
+					"Enter the KSeF token's Valid To, as the KSeF portal (the Ministry's taxpayer app) lists it: "
+					"the token doesn't carry it, and it is needed to warn before the token expires"
+				),
+				title=_("Token Valid To missing"),
 			)
-		self.token_reference = info.reference_number
-		self.token_valid_to = info.valid_to
-		if self.token_valid_to and getdate(self.token_valid_to) < getdate(today()):
+		if (
+			(new_token or valid_to_entered)
+			and self.token_valid_to
+			and getdate(self.token_valid_to) < getdate(today())
+		):
 			frappe.throw(
 				_("The KSeF token expired on {0}").format(frappe.format(self.token_valid_to, "Date"))
 			)
+
+
+def as_date(value):
+	return getdate(value) if value else None
 
 
 @frappe.whitelist(methods=["POST"])
@@ -91,6 +121,8 @@ def test_connection(connection: str) -> dict:
 	"""
 	doc = frappe.get_doc("KSeF Connection", connection)
 	doc.check_permission("write")
+	if not integrations_live():
+		return {"ok": False, "message": integrations_off_message("KSeF")}
 	client = KSeFClient.from_connection(doc)
 	client.forget_tokens()
 	try:
@@ -106,8 +138,8 @@ def test_connection(connection: str) -> dict:
 			status = {}
 		if status.get("validTo"):
 			valid_to = getdate(status["validTo"][:10])
-			if valid_to != doc.token_valid_to:
-				doc.db_set("token_valid_to", valid_to)
+			if valid_to != as_date(doc.token_valid_to) or not doc.token_valid_to_read:
+				doc.db_set({"token_valid_to": valid_to, "token_valid_to_read": 1})
 	if valid_to:
 		days = date_diff(valid_to, today())
 		message.append(
@@ -133,6 +165,8 @@ def fetch_now(connection: str) -> str:
 	doc.check_permission("write")
 	if not doc.enabled:
 		frappe.throw(_("Enable the KSeF Connection first"))
+	if not integrations_live():
+		frappe.throw(integrations_off_message("KSeF"), title=_("Integrations are off"))
 	enqueue_pull(doc.name)
 	return _("The pull is queued; its result shows under Last Pull Message")
 
@@ -149,6 +183,9 @@ def make_purchase_invoices(connection: str) -> str:
 	frappe.has_permission("Purchase Invoice", "submit", throw=True)
 	if not doc.draft_purchase_invoices:
 		frappe.throw(_("Tick Make Purchase Invoices first"))
+	if not integrations_live():
+		# Each with a bank account would be Not Copied, the VAT white list not asked
+		frappe.throw(integrations_off_message(_("The VAT white list")), title=_("Integrations are off"))
 	frappe.enqueue(
 		"ksef_bridge.purchase_invoice.make_waiting",
 		queue="long",
@@ -158,73 +195,3 @@ def make_purchase_invoices(connection: str) -> str:
 		connection=doc.name,
 	)
 	return _("The Purchase Invoices are queued: the KSeF Invoices show how each went")
-
-
-def notify_expiring_tokens() -> None:
-	"""
-	Remind the System and Accounts Managers, in the desk and by email, of a KSeF token about to expire
-	"""
-	for connection in frappe.get_all(
-		"KSeF Connection",
-		filters={"enabled": 1, "token_valid_to": ("is", "set")},
-		fields=["name", "environment", "nip", "token_valid_to"],
-	):
-		days = date_diff(connection.token_valid_to, today())
-		if days not in REMINDER_DAYS and days >= 0:
-			continue
-		if days < 0 and cint(days) % 7:
-			# Once a week after it lapsed
-			continue
-		subject = (
-			_("The KSeF token of {0} expires in {1} days ({2})").format(
-				connection.name, days, frappe.format(connection.token_valid_to, "Date")
-			)
-			if days >= 0
-			else _("The KSeF token of {0} expired on {1}: no invoices are pulled").format(
-				connection.name, frappe.format(connection.token_valid_to, "Date")
-			)
-		)
-		body = _(
-			"Make a new KSeF token for the NIP {0} ({1}) with the InvoiceRead permission, valid for up to 365 days, "
-			"paste it into the KSeF Connection {2}, then revoke the old one."
-		).format(connection.nip, connection.environment, connection.name)
-		users = get_managers()
-		for user in users:
-			frappe.get_doc(
-				{
-					"doctype": "Notification Log",
-					"for_user": user,
-					"type": "Alert",
-					"document_type": "KSeF Connection",
-					"document_name": connection.name,
-					"subject": subject,
-					"email_content": body,
-				}
-			).insert(ignore_permissions=True)
-		emails = [
-			email for email in frappe.get_all("User", filters={"name": ("in", users)}, pluck="email") if email
-		]
-		if emails:
-			frappe.sendmail(
-				recipients=emails,
-				subject=subject,
-				message=body,
-				reference_doctype="KSeF Connection",
-				reference_name=connection.name,
-			)
-
-
-def get_managers() -> list[str]:
-	users = frappe.get_all(
-		"Has Role",
-		filters={"role": ("in", ("System Manager", "Accounts Manager")), "parenttype": "User"},
-		pluck="parent",
-		distinct=True,
-	)
-	return [
-		user
-		for user in frappe.get_all(
-			"User", filters={"name": ("in", users), "enabled": 1, "user_type": "System User"}, pluck="name"
-		)
-		if user not in ("Administrator", "Guest")
-	] or ["Administrator"]

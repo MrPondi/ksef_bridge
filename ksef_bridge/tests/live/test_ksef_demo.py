@@ -50,6 +50,9 @@ class TestKSeFDemo(LiveTestCase):
 				"environment": "DEMO",
 				"nip": cls.nip,
 				"ksef_token": token,
+				# A token that doesn't carry its last day needs one entered: any will do here, as signing in
+				# says whether it still holds
+				"token_valid_to": valid_to or add_days(today(), 1),
 				"sync_from": add_days(today(), -DAYS),
 			}
 		).insert()
@@ -114,3 +117,4 @@ class TestKSeFDemo(LiveTestCase):
 				self.assertNotIn(reason, invoice.status_reason or "", invoice.name)
 		self.connection.reload()
 		self.assertTrue(self.connection.last_pull_on, message)
+		self.assertEqual(self.connection.last_successful_pull_on, self.connection.last_pull_on, message)

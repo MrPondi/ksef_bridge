@@ -8,6 +8,10 @@ frappe.ui.form.on("KSeF Connection", {
 		}));
 	},
 
+	ksef_token(frm) {
+		read_token_expiry(frm);
+	},
+
 	company(frm) {
 		if (frm.doc.company && !frm.doc.nip) {
 			frappe.db.get_value("Company", frm.doc.company, "tax_id").then(({ message }) => {
@@ -70,24 +74,31 @@ frappe.ui.form.on("KSeF Connection", {
 		frm.add_custom_button(__("KSeF Invoices"), () =>
 			frappe.set_route("List", "KSeF Invoice", { ksef_connection: frm.doc.name })
 		);
-		show_token_expiry(frm);
+		show_alerts(frm);
 	},
 });
 
-function show_token_expiry(frm) {
-	if (!frm.doc.token_valid_to) return;
-	const days = frappe.datetime.get_diff(frm.doc.token_valid_to, frappe.datetime.get_today());
-	if (days < 0) {
-		frm.dashboard.set_headline_alert(
-			__("The KSeF token expired on {0}: paste a new one.", [
-				frappe.datetime.str_to_user(frm.doc.token_valid_to),
-			]),
-			"red"
-		);
-	} else if (days <= 30) {
-		frm.dashboard.set_headline_alert(
-			__("The KSeF token expires in {0} days: make a new one and paste it here.", [days]),
-			"orange"
-		);
+// What needs someone about the connection (ksef_bridge.status, as the workspace shows it), the worst first
+function show_alerts(frm) {
+	const alerts = frm.doc.__onload?.alerts || [];
+	if (!alerts.length) return;
+	frm.dashboard.set_headline_alert(
+		alerts.map((alert) => frappe.utils.escape_html(alert.message)).join("<br>"),
+		{ error: "red", warning: "orange" }[alerts[0].level] || "blue"
+	);
+}
+
+// A token pasted that carries its last day (`exp-YYYYMMDD`) gives it; else staff enter it from the KSeF portal
+function read_token_expiry(frm) {
+	const token = (frm.doc.ksef_token || "").trim();
+	if (!token || /^\*+$/.test(token)) return;
+	const match = token.match(/\|exp-(\d{4})(\d{2})(\d{2})\|/);
+	if (match) {
+		frm.set_value("token_valid_to_read", 1);
+		frm.set_value("token_valid_to", `${match[1]}-${match[2]}-${match[3]}`);
+	} else {
+		// The last day of the token before, read or entered: this one's is entered
+		frm.set_value("token_valid_to_read", 0);
+		frm.set_value("token_valid_to", null);
 	}
 }

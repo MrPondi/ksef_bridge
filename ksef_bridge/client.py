@@ -9,7 +9,8 @@ again on 429 (after its Retry-After), 502 to 504 and a dropped connection, and r
 its models.
 What stays the app's, around it:
 
-- **Its own httpx.Client**, through KSeFTransport: tests never reach KSeF (only live tests may, and never
+- **Its own httpx.Client**, through KSeFTransport: no request leaves a site whose site config doesn't set
+  `integrations_live` (a restored or copied site), tests never reach KSeF (only live tests may, and never
   PROD), and failed requests, and all of them while the connection's Log All Requests is ticked, are kept as
   Integration Requests (service "KSeF") with `frappe.deferred_insert`, so a rolled-back job keeps its log. The
   KSeF token, the tokens KSeF gives and the invoices' XML are never kept in them.
@@ -38,6 +39,8 @@ from frappe.deferred_insert import deferred_insert
 from frappe.utils import cstr
 from ksef2.raw import spec
 from pydantic import ValidationError
+
+from ksef_bridge.utils import integrations_live, integrations_off_message
 
 SERVICE = "KSeF"
 CONNECTION = "KSeF Connection"
@@ -81,6 +84,12 @@ class KSeFError(Exception):
 class KSeFAuthenticationError(KSeFError):
 	"""
 	KSeF refused the KSeF token
+	"""
+
+
+class KSeFIntegrationsOff(KSeFError):
+	"""
+	The site calls no outside service (`integrations_live` isn't set): nothing was sent to KSeF
 	"""
 
 
@@ -294,7 +303,8 @@ class KSeFClient:
 
 class KSeFTransport(httpx.BaseTransport):
 	"""
-	The way out to KSeF: refuses a test that didn't mock KSeF, and logs requests as Integration Requests
+	The way out to KSeF: refuses a test that didn't mock KSeF and a site whose integrations are off, and logs
+	requests as Integration Requests
 	"""
 
 	def __init__(self, client: KSeFClient, transport: httpx.BaseTransport | None = None):
@@ -310,6 +320,8 @@ class KSeFTransport(httpx.BaseTransport):
 				raise KSeFError(f"Live tests must not call KSeF's PROD: {request.method} {request.url}")
 		elif frappe.in_test and not self.mocked:
 			raise KSeFError(f"Tests must not call KSeF: {request.method} {request.url}")
+		if not self.mocked and not integrations_live():
+			raise KSeFIntegrationsOff(integrations_off_message(SERVICE))
 		started = monotonic()
 		try:
 			response = self.transport.handle_request(request)

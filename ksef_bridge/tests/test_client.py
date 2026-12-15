@@ -1,4 +1,8 @@
 import json
+import logging
+import os
+import shutil
+import tempfile
 from base64 import b64decode, b64encode
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -10,9 +14,18 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.x509.oid import NameOID
 from frappe.tests import IntegrationTestCase
+from frappe.utils import today
 
-from ksef_bridge.client import KSeFAuthenticationError, KSeFClient, KSeFError, KSeFRateLimited
+from ksef_bridge import utils, white_list
+from ksef_bridge.client import (
+	KSeFAuthenticationError,
+	KSeFClient,
+	KSeFError,
+	KSeFIntegrationsOff,
+	KSeFRateLimited,
+)
 from ksef_bridge.tests.fixtures import BUYER_NIP, make_token
+from ksef_bridge.utils import IntegrationsOff, integrations_live
 
 TOKEN = make_token()
 DATA = frappe.get_app_path("ksef_bridge", "tests", "data")
@@ -350,3 +363,76 @@ class TestGuard(IntegrationTestCase):
 
 	def test_test_is_no_environment(self):
 		self.assertRaises(KSeFError, KSeFClient, "TEST", BUYER_NIP, TOKEN)
+
+	def test_a_site_whose_integrations_are_off_never_reaches_ksef(self):
+		client = KSeFClient("DEMO", BUYER_NIP, TOKEN)
+		client.forget_tokens()
+		# As a live test may reach DEMO: only the site's switch stops it, before the network
+		frappe.flags.live_test = True
+		self.addCleanup(frappe.flags.pop, "live_test", None)
+		with (
+			patch.object(utils, "read_site_config", return_value={"integrations_live": 0}),
+			patch.object(httpx.HTTPTransport, "handle_request", side_effect=AssertionError("reached KSeF")),
+		):
+			with self.assertRaisesRegex(KSeFIntegrationsOff, "integrations are off"):
+				client.authenticate()
+			with self.assertRaisesRegex(KSeFIntegrationsOff, "integrations are off"):
+				client.get_invoice("5265877635-20261213-0100A0A0A0A0-0A")
+
+
+class TestIntegrationsLive(IntegrationTestCase):
+	def test_it_is_off_unless_the_site_config_sets_it(self):
+		for value, expected in (
+			(None, False),
+			(0, False),
+			("0", False),
+			("", False),
+			(1, True),
+			("1", True),
+			(True, True),
+			("true", True),
+			("TRUE", True),
+			("yes", True),
+			("On", True),
+			("no", False),
+			("2", False),
+			(False, False),
+		):
+			with patch.object(utils, "read_site_config", return_value={"integrations_live": value}):
+				self.assertIs(integrations_live(), expected, value)
+
+	def test_it_is_read_from_the_sites_own_config_only(self):
+		directory = tempfile.mkdtemp()
+		self.addCleanup(shutil.rmtree, directory)
+		path = os.path.join(directory, "site_config.json")
+		with patch.object(frappe, "get_site_path", return_value=path):
+			# common_site_config.json, which frappe.conf takes too, is every site's: it doesn't count
+			with patch.dict(frappe.conf, {"integrations_live": 1}):
+				self.assertFalse(integrations_live())
+			with open(path, "w") as config:
+				json.dump({"integrations_live": 1}, config)
+			self.assertTrue(integrations_live())
+			with open(path, "w") as config:
+				config.write("{not json")
+			self.assertFalse(integrations_live())
+
+	def test_a_job_skipped_says_so_once_a_run_as_a_warning(self):
+		frappe.flags.pop("ksef_bridge_skipped", None)
+		self.addCleanup(frappe.flags.pop, "ksef_bridge_skipped", None)
+		logger = utils.frappe.logger("ksef_bridge", allow_site=True)
+		with patch.object(logger, "warning") as warning:
+			utils.skipped("The hourly KSeF pull")
+			utils.skipped("The hourly KSeF pull")
+		warning.assert_called_once()
+		self.assertIn("integrations_live", warning.call_args.args[0])
+		self.assertLessEqual(logger.level, logging.WARNING)
+
+	def test_the_white_list_isnt_asked_while_it_is_off(self):
+		frappe.flags.live_test = True
+		self.addCleanup(frappe.flags.pop, "live_test", None)
+		with (
+			patch.object(utils, "read_site_config", return_value={"integrations_live": 0}),
+			patch.object(white_list.httpx, "get", side_effect=AssertionError("asked the white list")),
+		):
+			with self.assertRaisesRegex(IntegrationsOff, "integrations are off"):
+				white_list.is_account_on_white_list(BUYER_NIP, "61109010140000071219812874", today())

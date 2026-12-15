@@ -45,7 +45,6 @@ scheduler_events = {
 		"ksef_bridge.pull.pull_all",
 	],
 	"daily": [
-		"ksef_bridge.ksef_bridge.doctype.ksef_connection.ksef_connection.notify_expiring_tokens",
 		"ksef_bridge.purchase_invoice.pick_up_waiting",
 		"ksef_bridge.purchase_invoice.try_again",
 	],
