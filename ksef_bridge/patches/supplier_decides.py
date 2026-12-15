@@ -39,16 +39,16 @@ DRAFTED = "Purchase Invoice Drafted"
 def execute():
 	migrate(get_old_rows())
 	frappe.delete_doc("DocType", OLD_TABLE, ignore_missing=True, force=True)
-	frappe.db.sql_ddl(f"drop table if exists `tab{OLD_TABLE}`")
+	frappe.db.sql_ddl("drop table if exists `tabKSeF Connection Supplier`")
 
 
 def get_old_rows() -> list:
 	if not frappe.db.table_exists(OLD_TABLE):
 		return []
 	return frappe.db.sql(
-		f"""
+		"""
 		select parent, seller_nip, seller_name, supplier, import_invoices
-		from `tab{OLD_TABLE}`
+		from `tabKSeF Connection Supplier`
 		where parenttype = %s
 		order by parent, idx
 		""",

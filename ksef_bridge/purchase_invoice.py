@@ -206,15 +206,11 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 
 
 def describe_not_made(notes: list[str]) -> str:
-	return "\n".join(
-		[
-			_(
-				"No Purchase Invoice made, as it couldn't be submitted: fix what follows (it is tried again), or "
-				"make it here as a draft and finish it there"
-			),
-			*notes,
-		]
+	heading = _(
+		"No Purchase Invoice made, as it couldn't be submitted: fix what follows (it is tried again), or "
+		"make it here as a draft and finish it there"
 	)
+	return "\n".join([heading, *notes])
 
 
 def describe_unmatched_line(line, supplier: str) -> str:
@@ -662,7 +658,9 @@ def pick_up_seller(seller_nip: str) -> None:
 	Supplier may have its NIP. As the pull does, as the system: whoever saved the Supplier may not make
 	Purchase Invoices.
 	"""
-	frappe.set_user("Administrator")
+	# Queued by whoever saved a Supplier, an Item or a bank account, who may not make Purchase Invoices: the
+	# job runs as the system, as the pull does, and does only what the pull would
+	frappe.set_user("Administrator")  # nosemgrep: frappe-semgrep-rules.rules.security.frappe-setuser
 	names = frappe.get_all(
 		KSEF_INVOICE,
 		filters={"seller_nip": normalise_nip(seller_nip), "status": NO_SUPPLIER},
@@ -704,7 +702,9 @@ def try_again(seller_nip: str | None = None) -> None:
 	Try again the invoices not copied, as they couldn't be submitted (Not Copied), the oldest first: those of
 	one seller, or all. Daily, and queued once what stopped them may be fixed. As the system, as the pull.
 	"""
-	frappe.set_user("Administrator")
+	# Queued by whoever saved a Supplier, an Item or a bank account, who may not make Purchase Invoices: the
+	# job runs as the system, as the pull does, and does only what the pull would
+	frappe.set_user("Administrator")  # nosemgrep: frappe-semgrep-rules.rules.security.frappe-setuser
 	filters = {"status": NOT_COPIED}
 	if seller_nip:
 		filters["seller_nip"] = normalise_nip(seller_nip)
