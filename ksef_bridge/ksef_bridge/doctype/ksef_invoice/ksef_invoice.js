@@ -5,42 +5,55 @@ const KSEF_INVOICE = "ksef_bridge.ksef_bridge.doctype.ksef_invoice.ksef_invoice"
 
 frappe.ui.form.on("KSeF Invoice", {
 	refresh(frm) {
-		frm.set_indicator_formatter?.("item", (row) => (row.item ? "green" : "orange"));
-		const drafted = ["Purchase Invoice Drafted", "Linked"].includes(frm.doc.status);
-		frm.set_df_property("items", "read_only", drafted ? 1 : 0);
-		if (frm.doc.purchase_invoice) {
+		// What KSeF holds: read only. Its Purchase Invoice is a copy, changed there
+		frm.disable_form();
+		// The copy's docstatus: 0 draft, 1 submitted, 2 cancelled, none deleted
+		const docstatus = frm.doc.__onload?.purchase_invoice_docstatus;
+		const standing = frm.doc.purchase_invoice && [0, 1].includes(docstatus);
+		const stored = !["Ignored", "Storing Failed"].includes(frm.doc.status);
+		// One button: the copy while it stands; else the Supplier to create; else a copy to make, by hand
+		if (standing) {
 			frm.add_custom_button(__("Purchase Invoice"), () =>
 				frappe.set_route("Form", "Purchase Invoice", frm.doc.purchase_invoice)
 			);
-		}
-		if (["New", "Needs Review"].includes(frm.doc.status)) {
-			frm.add_custom_button(__("Draft Purchase Invoice"), () => {
-				const draft = () =>
-					frappe
-						.call({
-							method: `${KSEF_INVOICE}.draft_purchase_invoice`,
-							args: { name: frm.doc.name },
-							freeze: true,
-						})
-						.then(({ message }) => {
+		} else if (frm.doc.status === "No Supplier") {
+			frm.add_custom_button(__("Create Supplier"), () =>
+				frappe.new_doc("Supplier", {
+					supplier_name: frm.doc.seller_name,
+					tax_id: frm.doc.seller_nip,
+				})
+			);
+		} else if (stored) {
+			const label = frm.doc.purchase_invoice
+				? __("Make Purchase Invoice Again")
+				: __("Make Purchase Invoice");
+			frm.add_custom_button(label, () =>
+				frappe
+					.call({
+						method: `${KSEF_INVOICE}.make_purchase_invoice`,
+						args: { name: frm.doc.name },
+						freeze: true,
+					})
+					.then(({ message }) => {
+						if (message.purchase_invoice) {
+							frappe.set_route("Form", "Purchase Invoice", message.purchase_invoice);
+						} else {
 							frm.reload_doc();
-							if (message.purchase_invoice) {
-								frappe.show_alert({
-									message: __("Purchase Invoice {0}", [
-										message.purchase_invoice,
-									]),
-									indicator: "green",
-								});
-							} else {
-								frappe.msgprint({
-									title: __("Not drafted"),
-									message: message.reason,
-									indicator: "orange",
-								});
-							}
-						});
-				frm.is_dirty() ? frm.save().then(draft) : draft();
-			}).addClass("btn-primary");
+							frappe.msgprint({
+								title: __("No Purchase Invoice"),
+								message: message.reason,
+								indicator: "orange",
+							});
+						}
+					})
+			).addClass("btn-primary");
+		}
+		if (
+			["New", "No Supplier", "Not Copied", "Needs Review", "Copied", "Linked"].includes(
+				frm.doc.status
+			) &&
+			!standing
+		) {
 			frm.add_custom_button(
 				__("Ignore"),
 				() =>
@@ -90,7 +103,7 @@ frappe.ui.form.on("KSeF Invoice", {
 					.then(() => frm.reload_doc())
 			);
 		}
-		if (!frm.doc.purchase_invoice && frm.doc.xml_file && frm.doc.status !== "Storing Failed") {
+		if (!standing && frm.doc.xml_file && frm.doc.status !== "Storing Failed") {
 			frm.add_custom_button(
 				__("Parse Again"),
 				() =>

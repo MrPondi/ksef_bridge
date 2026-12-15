@@ -1,8 +1,7 @@
 """
-Stores one invoice KSeF holds as a KSeF Invoice: what its metadata and its XML say, the XML itself attached
-unchanged (a private File), and the seller listed on the KSeF Connection. Then the invoice becomes a draft
-Purchase Invoice when its seller is ticked for import (purchase_invoice.py), and the apps that implement the
-hook `ksef_invoice_stored` are called with it.
+Stores one invoice KSeF holds as a KSeF Invoice: what its metadata and its XML say, and the XML itself attached
+unchanged (a private File). Then the invoice becomes a Purchase Invoice when its seller is a Supplier
+(purchase_invoice.py), and the apps that implement the hook `ksef_invoice_stored` are called with it.
 
 An invoice that can't be read, or isn't what KSeF says it is, is stored all the same, as Needs Review, with
 the reason: never dropped. One whose storing fails all the same (a bug, a value the doctype can't hold) is
@@ -69,7 +68,6 @@ def fill_and_save(doc, connection, xml: bytes, expected_hashes) -> None:
 		doc.save()
 	if not doc.xml_file:
 		attach_xml(doc, xml)
-	note_seller(connection, doc.seller_nip, doc.seller_name)
 
 	if doc.status == "New":
 		draft_stored_invoice(doc)
@@ -78,9 +76,9 @@ def fill_and_save(doc, connection, xml: bytes, expected_hashes) -> None:
 
 def draft_stored_invoice(doc) -> None:
 	"""
-	Draft a newly stored invoice's Purchase Invoice, when its seller is ticked. One that fails for a reason
-	nobody foresaw (try_draft keeps those it foresaw) is rolled back alone and logged: the invoice stays
-	stored, Needs Review, for a person to draft once the cause is fixed.
+	Make a newly stored invoice's Purchase Invoice, when its seller is a Supplier. One that fails for a reason
+	nobody foresaw (try_make keeps those it foresaw) is rolled back alone and logged: the invoice stays
+	stored, Needs Review, for a person to make once the cause is fixed.
 	"""
 	from ksef_bridge.purchase_invoice import process_stored_invoice
 
@@ -92,7 +90,7 @@ def draft_stored_invoice(doc) -> None:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.clear_messages()
 		frappe.log_error(
-			title=_("The Purchase Invoice of {0} couldn't be drafted").format(doc.name),
+			title=_("The Purchase Invoice of {0} couldn't be made").format(doc.name),
 			reference_doctype=KSEF_INVOICE,
 			reference_name=doc.name,
 		)
@@ -100,7 +98,7 @@ def draft_stored_invoice(doc) -> None:
 		doc.db_set(
 			{
 				"status": "Needs Review",
-				"status_reason": _("The Purchase Invoice couldn't be drafted: {0}").format(
+				"status_reason": _("The Purchase Invoice couldn't be made: {0}").format(
 					describe_error(error)
 				),
 			}
@@ -280,37 +278,6 @@ def read_xml(doc) -> bytes:
 	# As stored, byte for byte: File.get_content would decode it
 	with open(frappe.get_doc("File", file_name).get_full_path(), "rb") as file:
 		return file.read()
-
-
-def note_seller(connection, seller_nip: str | None, seller_name: str | None) -> None:
-	"""
-	List a seller on the KSeF Connection, unticked, the first time the pull meets it, with the Supplier of
-	that NIP when exactly one has it
-	"""
-	nip = normalise_nip(seller_nip)
-	if not nip:
-		return
-	for row in connection.suppliers:
-		if normalise_nip(row.seller_nip) == nip:
-			if not row.seller_name and seller_name:
-				row.db_set("seller_name", seller_name, update_modified=False)
-			return
-	row = connection.append(
-		"suppliers",
-		{"seller_nip": nip, "seller_name": seller_name, "supplier": find_supplier_by_nip(nip)},
-	)
-	row.db_insert()
-
-
-def find_supplier_by_nip(nip: str) -> str | None:
-	"""
-	The one Supplier whose tax ID is this NIP (with or without PL, spaces, dashes), else None
-	"""
-	candidates = frappe.get_all(
-		"Supplier", filters={"tax_id": ("is", "set"), "disabled": 0}, fields=["name", "tax_id"]
-	)
-	matches = [candidate.name for candidate in candidates if normalise_nip(candidate.tax_id) == nip]
-	return matches[0] if len(matches) == 1 else None
 
 
 def run_stored_hooks(doc) -> None:

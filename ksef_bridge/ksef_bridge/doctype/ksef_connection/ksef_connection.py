@@ -2,7 +2,7 @@
 # For license information, please see license.txt
 
 """
-A company's connection to KSeF: its context (the NIP), its KSeF token, the pull's state, and which sellers'
+A company's connection to KSeF: its context (the NIP), its KSeF token, the pull's state, and whether its
 invoices become Purchase Invoices
 """
 
@@ -28,10 +28,6 @@ class KSeFConnection(Document):
 	if TYPE_CHECKING:
 		from frappe.types import DF
 
-		from ksef_bridge.ksef_bridge.doctype.ksef_connection_supplier.ksef_connection_supplier import (
-			KSeFConnectionSupplier,
-		)
-
 		company: DF.Link
 		draft_purchase_invoices: DF.Check
 		enabled: DF.Check
@@ -42,7 +38,6 @@ class KSeFConnection(Document):
 		last_pull_on: DF.Datetime | None
 		log_all_requests: DF.Check
 		nip: DF.Data
-		suppliers: DF.Table[KSeFConnectionSupplier]
 		sync_from: DF.Date
 		synced_up_to: DF.Datetime | None
 		token_reference: DF.Data | None
@@ -57,11 +52,16 @@ class KSeFConnection(Document):
 		if company_nip and company_nip != self.nip:
 			frappe.throw(_("The NIP must be the Company's: {0}").format(company_nip))
 		self.read_token()
-		self.validate_suppliers()
 		if self.input_vat_account:
 			account_company = frappe.db.get_value("Account", self.input_vat_account, "company")
 			if account_company != self.company:
 				frappe.throw(_("The input VAT account must be one of {0}").format(self.company))
+
+	def on_trash(self):
+		# Its KSeF Invoices are what KSeF holds: they don't keep their Purchase Invoices from being deleted
+		# (`ignore_links_on_delete`), so they are checked here
+		if frappe.db.exists("KSeF Invoice", {"ksef_connection": self.name}):
+			frappe.throw(_("{0} has KSeF Invoices: disable it instead").format(self.name))
 
 	def read_token(self):
 		"""
@@ -82,46 +82,6 @@ class KSeFConnection(Document):
 			frappe.throw(
 				_("The KSeF token expired on {0}").format(frappe.format(self.token_valid_to, "Date"))
 			)
-
-	def validate_suppliers(self):
-		seen = set()
-		for row in self.suppliers:
-			row.seller_nip = normalise_nip(row.seller_nip)
-			if row.seller_nip in seen:
-				frappe.throw(_("Row {0}: the seller {1} is listed twice").format(row.idx, row.seller_nip))
-			seen.add(row.seller_nip)
-			if row.import_invoices and not row.supplier:
-				frappe.throw(
-					_("Row {0}: pick the Supplier of {1} to import its invoices").format(
-						row.idx, row.seller_nip
-					)
-				)
-
-	def on_update(self):
-		before = self.get_doc_before_save()
-		ticked_before = (
-			{row.seller_nip for row in before.suppliers if row.import_invoices and row.supplier}
-			if before
-			else set()
-		)
-		drafting_before = before.draft_purchase_invoices if before else 0
-		if not self.draft_purchase_invoices:
-			return
-		for row in self.suppliers:
-			if (
-				row.import_invoices
-				and row.supplier
-				and (row.seller_nip not in ticked_before or not drafting_before)
-			):
-				frappe.enqueue(
-					"ksef_bridge.purchase_invoice.draft_for_seller",
-					queue="long",
-					job_id=f"ksef_bridge:draft:{self.name}:{row.seller_nip}",
-					deduplicate=True,
-					enqueue_after_commit=True,
-					connection=self.name,
-					seller_nip=row.seller_nip,
-				)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -175,6 +135,28 @@ def fetch_now(connection: str) -> str:
 		frappe.throw(_("Enable the KSeF Connection first"))
 	enqueue_pull(doc.name)
 	return _("The pull is queued; its result shows under Last Pull Message")
+
+
+@frappe.whitelist(methods=["POST"])
+def make_purchase_invoices(connection: str) -> str:
+	"""
+	Queue the Purchase Invoices of the connection's invoices waiting (New, No Supplier, Not Copied): those
+	pulled while it made none, before their seller was a Supplier, or that couldn't be submitted
+	"""
+	doc = frappe.get_doc("KSeF Connection", connection)
+	doc.check_permission("write")
+	frappe.has_permission("Purchase Invoice", "submit", throw=True)
+	if not doc.draft_purchase_invoices:
+		frappe.throw(_("Tick Make Purchase Invoices first"))
+	frappe.enqueue(
+		"ksef_bridge.purchase_invoice.make_waiting",
+		queue="long",
+		job_id=f"ksef_bridge:make:{doc.name}",
+		deduplicate=True,
+		enqueue_after_commit=True,
+		connection=doc.name,
+	)
+	return _("The Purchase Invoices are queued: the KSeF Invoices show how each went")
 
 
 def notify_expiring_tokens() -> None:

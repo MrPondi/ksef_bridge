@@ -15,13 +15,28 @@ export_python_type_annotations = True
 
 doc_events = {
 	"Purchase Invoice": {
-		# One registry, the KSeF number: one Purchase Invoice that isn't cancelled per KSeF Invoice
+		# One registry, the KSeF number: one Purchase Invoice that isn't cancelled per KSeF Invoice. A Purchase
+		# Invoice is a copy of its KSeF Invoice, one way: nothing done to it changes the KSeF Invoice.
 		"validate": "ksef_bridge.purchase_invoice.validate_ksef_number",
-		"on_update": "ksef_bridge.purchase_invoice.link_ksef_invoice",
-		"on_cancel": "ksef_bridge.purchase_invoice.release_ksef_invoice",
-		"on_trash": "ksef_bridge.purchase_invoice.release_ksef_invoice",
+		"before_submit": "ksef_bridge.purchase_invoice.warn_of_a_difference_from_ksef",
+	},
+	"Supplier": {
+		# The Supplier whose Tax ID is the seller's NIP decides which invoices become Purchase Invoices
+		"validate": "ksef_bridge.purchase_invoice.warn_of_a_shared_nip",
+		"on_update": "ksef_bridge.purchase_invoice.supplier_changed",
+	},
+	# What may let an invoice not copied (Not Copied) be submitted now: tried again
+	"Item": {
+		"on_update": "ksef_bridge.purchase_invoice.item_changed",
+	},
+	"Bank Account": {
+		"on_update": "ksef_bridge.purchase_invoice.bank_account_changed",
 	},
 }
+
+# A Purchase Invoice draft is deleted as any, though its KSeF Invoice links to it: the copy is staff's, and
+# the KSeF Invoice makes it again. A KSeF Connection with invoices isn't deleted (its on_trash).
+ignore_links_on_delete = ["KSeF Invoice"]
 
 scheduler_events = {
 	# KSeF asks low-volume integrations not to ask more often than every 15 minutes
@@ -30,10 +45,12 @@ scheduler_events = {
 	],
 	"daily": [
 		"ksef_bridge.ksef_bridge.doctype.ksef_connection.ksef_connection.notify_expiring_tokens",
+		"ksef_bridge.purchase_invoice.pick_up_waiting",
+		"ksef_bridge.purchase_invoice.try_again",
 	],
 }
 
 # Other apps implement `ksef_invoice_stored = ["their_app.module.function"]` in their hooks.py: each is
-# called with a KSeF Invoice once it is stored (and drafted, if its seller is imported), inside a
-# savepoint, so one that fails is logged and the invoice stays stored. prestige_garden reads a
+# called with a KSeF Invoice once it is stored (and made a Purchase Invoice, if its seller is a Supplier),
+# inside a savepoint, so one that fails is logged and the invoice stays stored. prestige_garden reads a
 # supplier's own data from it (ROADMAP.md, phase 3).

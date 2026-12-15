@@ -6,7 +6,9 @@ frappe.listview_settings["KSeF Invoice"] = {
 	get_indicator(doc) {
 		const colors = {
 			New: "blue",
-			"Purchase Invoice Drafted": "green",
+			"No Supplier": "darkgrey",
+			Copied: "green",
+			"Not Copied": "yellow",
 			Linked: "green",
 			Ignored: "gray",
 			"Needs Review": "orange",
