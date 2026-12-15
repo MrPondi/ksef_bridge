@@ -12,6 +12,12 @@ deduplicates, so a run again, or one that stopped half-way, is harmless.
 KSeF's limits are strict (`limity/limity-api.md`, the same on DEMO as on PROD): a run keeps an hourly budget
 of queries and downloads per environment and NIP in Redis, spaced apart, and stops when it is spent, for the
 next run to carry on from the last invoice stored. A run that fails stops there too, rolled back and logged.
+
+One invoice that can't be stored doesn't stop the pull: it is set aside (`store.set_aside`, a KSeF Invoice
+Storing Failed, with the error and its XML), logged, and the run goes on past it. Each run first tries again
+the invoices set aside before, from their XML, so they are stored in full once the cause is fixed; Store
+Again on the KSeF Invoice does it at once. What stops a run is KSeF's: unreachable, refusing the token, the
+budget spent; and a database that can't take the invoice for a moment, or at all.
 """
 
 from dataclasses import dataclass
@@ -22,8 +28,17 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, now_datetime, today
 
-from ksef_bridge.client import KSeFClient, KSeFError, KSeFRateLimited
-from ksef_bridge.store import store_invoice
+from ksef_bridge.client import KSeFAuthenticationError, KSeFClient, KSeFError, KSeFRateLimited
+from ksef_bridge.store import (
+	KSEF_INVOICE,
+	STORING_FAILED,
+	describe_error,
+	read_xml,
+	set_aside,
+	set_aside_reason,
+	store_again,
+	store_invoice,
+)
 from ksef_bridge.utils import (
 	from_system_datetime,
 	parse_ksef_datetime,
@@ -35,6 +50,8 @@ CONNECTION = "KSeF Connection"
 WINDOW_DAYS = 90
 PAGE_SIZE = 250
 JOB_TIMEOUT = 1800
+# The database failing for a moment: the run stops, for the next to try the invoice again
+TRANSIENT_ERRORS = (frappe.QueryDeadlockError, frappe.QueryTimeoutError)
 
 
 @dataclass(frozen=True)
@@ -61,7 +78,7 @@ class BudgetSpent(Exception):
 
 class InvoiceNotStored(Exception):
 	"""
-	An invoice couldn't be stored: the run stops before it
+	An invoice couldn't be stored, nor set aside: the run stops before it
 	"""
 
 
@@ -149,17 +166,73 @@ def set_pull_result(doc, message: str) -> None:
 	commit()
 
 
+def take(connection, kind: str) -> None:
+	"""
+	Spend one request of the hour's budget of a kind (queries, downloads) for the connection's environment and
+	NIP, after the interval since the last one
+	"""
+	limits = LIMITS[connection.environment]
+	per_hour = {"queries": limits.queries_per_hour, "downloads": limits.downloads_per_hour}[kind]
+	key = f"ksef_bridge:budget:{connection.environment}:{connection.nip}:{kind}"
+	now = time()
+	used = [moment for moment in frappe.cache.get_value(key) or [] if moment > now - 3600]
+	if len(used) >= per_hour:
+		raise BudgetSpent(
+			_("This hour's {0} {1} to KSeF are spent: the next run carries on").format(per_hour, _(kind))
+		)
+	if used and now - used[-1] < limits.interval:
+		sleep(limits.interval - (now - used[-1]))
+	used.append(time())
+	frappe.cache.set_value(key, used, expires_in_sec=3600)
+
+
+def store_set_aside_invoice(connection, doc, client: KSeFClient | None = None) -> str | None:
+	"""
+	Try again to store a KSeF Invoice that was set aside, from its XML (downloaded again, under the budget, if
+	it isn't attached). None once stored; else why not, which it keeps as its reason.
+	"""
+	xml = ksef_hash = None
+	if doc.xml_file:
+		try:
+			xml = read_xml(doc)
+		except Exception:
+			xml = None
+	if xml is None:
+		take(connection, "downloads")
+		xml, ksef_hash = (client or KSeFClient.from_connection(connection)).get_invoice(doc.name)
+
+	savepoint = "ksef_store_again"
+	frappe.db.savepoint(savepoint)
+	try:
+		store_again(connection, doc, xml, ksef_hash)
+		return None
+	except TRANSIENT_ERRORS:
+		raise
+	except Exception as error:
+		frappe.db.rollback(save_point=savepoint)
+		frappe.clear_messages()
+		doc.reload()
+		doc.db_set("status_reason", set_aside_reason(error), update_modified=False)
+		return describe_error(error)
+
+
 class Puller:
 	def __init__(self, connection, client: KSeFClient):
 		self.connection = connection
 		self.client = client
 		self.limits = LIMITS[connection.environment]
 		self.stored = 0
+		self.downloads = 0
+		# The KSeF numbers this run set aside, and those set aside before that still couldn't be stored
+		self.set_aside = []
+		self.still_set_aside = []
+		self.stored_again = 0
 		synced_up_to = from_system_datetime(connection.synced_up_to)
 		self.synced_up_to = synced_up_to.astimezone(UTC) if synced_up_to else None
 		self.start = self.synced_up_to or from_system_datetime(connection.sync_from).astimezone(UTC)
 
 	def run(self) -> None:
+		self.store_set_aside()
 		now = get_now()
 		start = self.start
 		while True:
@@ -202,26 +275,55 @@ class Puller:
 			start = end
 
 	def query(self, filters: dict, page_offset: int) -> dict:
-		self.take("queries", self.limits.queries_per_hour)
+		self.take("queries")
 		return self.client.query_metadata(filters, page_offset, PAGE_SIZE)
+
+	def store_set_aside(self) -> None:
+		"""
+		Try again, first, the invoices set aside before: from their XML, quietly (the first failure was logged)
+		"""
+		names = frappe.get_all(
+			KSEF_INVOICE,
+			filters={"ksef_connection": self.connection.name, "status": STORING_FAILED},
+			pluck="name",
+			order_by="permanent_storage_date asc",
+		)
+		for name in names:
+			doc = frappe.get_doc(KSEF_INVOICE, name)
+			if not doc.xml_file:
+				self.count_download()
+			try:
+				error = store_set_aside_invoice(self.connection, doc, self.client)
+			except (KSeFRateLimited, KSeFAuthenticationError):
+				raise
+			except KSeFError as download_error:
+				# This invoice's download failed: the queries that follow say whether KSeF is down
+				error = str(download_error)
+			if error:
+				self.still_set_aside.append(name)
+			else:
+				self.stored_again += 1
+			commit()
 
 	def process(self, meta: dict) -> None:
 		ksef_number = meta.get("ksefNumber")
 		stored_at = parse_ksef_datetime(meta.get("permanentStorageDate"))
-		if ksef_number and not frappe.db.exists("KSeF Invoice", ksef_number):
-			if self.stored >= self.limits.downloads_per_run:
-				raise BudgetSpent(_("{0} invoices are the most one run downloads").format(self.stored))
-			self.take("downloads", self.limits.downloads_per_hour)
+		if ksef_number and not frappe.db.exists(KSEF_INVOICE, ksef_number):
+			self.count_download()
+			self.take("downloads")
 			xml, ksef_hash = self.client.get_invoice(ksef_number)
 			frappe.db.savepoint("ksef_store_invoice")
 			try:
 				store_invoice(self.connection, meta, xml, ksef_hash)
+				self.stored += 1
+			except TRANSIENT_ERRORS as error:
+				raise InvoiceNotStored(
+					_("The invoice {0} couldn't be stored: {1}").format(ksef_number, describe_error(error))
+				) from error
 			except Exception as error:
 				frappe.db.rollback(save_point="ksef_store_invoice")
-				raise InvoiceNotStored(
-					_("The invoice {0} couldn't be stored: {1}").format(ksef_number, error)
-				) from error
-			self.stored += 1
+				frappe.clear_messages()
+				self.set_invoice_aside(meta, xml, ksef_hash, error)
 		if stored_at:
 			# Everything KSeF stored before it is in: a run again lists it again, and passes it over
 			self.checkpoint(stored_at)
@@ -239,24 +341,52 @@ class Puller:
 			update_modified=False,
 		)
 
-	def take(self, kind: str, per_hour: int) -> None:
+	def set_invoice_aside(self, meta: dict, xml: bytes, ksef_hash: str | None, error: Exception) -> None:
 		"""
-		Spend one request of the hour's budget of a kind, after the interval since the last one
+		Log an invoice that couldn't be stored, and keep what can be kept of it, for the run to go on past it
 		"""
-		key = f"ksef_bridge:budget:{self.connection.environment}:{self.connection.nip}:{kind}"
-		now = time()
-		used = [moment for moment in frappe.cache.get_value(key) or [] if moment > now - 3600]
-		if len(used) >= per_hour:
-			raise BudgetSpent(
-				_("This hour's {0} {1} to KSeF are spent: the next run carries on").format(per_hour, _(kind))
-			)
-		if used and now - used[-1] < self.limits.interval:
-			sleep(self.limits.interval - (now - used[-1]))
-		used.append(time())
-		frappe.cache.set_value(key, used, expires_in_sec=3600)
+		ksef_number = meta.get("ksefNumber")
+		frappe.log_error(
+			title=_("The KSeF invoice {0} couldn't be stored").format(ksef_number),
+			reference_doctype=CONNECTION,
+			reference_name=self.connection.name,
+		)
+		try:
+			set_aside(self.connection, meta, xml, ksef_hash, error)
+		except TRANSIENT_ERRORS:
+			raise
+		except Exception as aside_error:
+			raise InvoiceNotStored(
+				_("The invoice {0} couldn't be stored ({1}), nor set aside: {2}").format(
+					ksef_number, describe_error(error), describe_error(aside_error)
+				)
+			) from aside_error
+		self.set_aside.append(ksef_number)
+
+	def count_download(self) -> None:
+		if self.downloads >= self.limits.downloads_per_run:
+			raise BudgetSpent(_("{0} invoices are the most one run downloads").format(self.downloads))
+		self.downloads += 1
+
+	def take(self, kind: str) -> None:
+		take(self.connection, kind)
 
 	def describe(self, stopped: str | None = None) -> str:
 		parts = [_("{0} new invoices stored").format(self.stored)]
+		if self.stored_again:
+			parts.append(_("{0} set aside before stored now").format(self.stored_again))
+		if self.set_aside:
+			parts.append(
+				_("{0} couldn't be stored and are set aside, Storing Failed: {1}").format(
+					len(self.set_aside), ", ".join(self.set_aside)
+				)
+			)
+		if self.still_set_aside:
+			parts.append(
+				_("{0} set aside before still couldn't be stored: {1}").format(
+					len(self.still_set_aside), ", ".join(self.still_set_aside)
+				)
+			)
 		if self.synced_up_to:
 			parts.append(
 				_("synced up to {0}").format(frappe.format(to_system_datetime(self.synced_up_to), "Datetime"))

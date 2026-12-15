@@ -63,6 +63,26 @@ frappe.ui.form.on("KSeF Invoice", {
 				__("Actions")
 			);
 		}
+		if (frm.doc.status === "Storing Failed") {
+			frm.add_custom_button(__("Store Again"), () =>
+				frappe
+					.call({
+						method: `${KSEF_INVOICE}.store_again`,
+						args: { name: frm.doc.name },
+						freeze: true,
+					})
+					.then(({ message }) => {
+						frm.reload_doc();
+						if (message.status === "Storing Failed") {
+							frappe.msgprint({
+								title: __("Not stored"),
+								message: message.reason,
+								indicator: "red",
+							});
+						}
+					})
+			).addClass("btn-primary");
+		}
 		if (frm.doc.status === "Ignored") {
 			frm.add_custom_button(__("Restore"), () =>
 				frappe
@@ -70,7 +90,7 @@ frappe.ui.form.on("KSeF Invoice", {
 					.then(() => frm.reload_doc())
 			);
 		}
-		if (!frm.doc.purchase_invoice && frm.doc.xml_file) {
+		if (!frm.doc.purchase_invoice && frm.doc.xml_file && frm.doc.status !== "Storing Failed") {
 			frm.add_custom_button(
 				__("Parse Again"),
 				() =>

@@ -3,15 +3,17 @@
 
 """
 An invoice KSeF holds with the company as the buyer, named by its KSeF number: what it says, its lines, VAT by
-rate and extra data, and its XML attached unchanged. Only the pull makes them.
+rate and extra data, and its XML attached unchanged. Only the pull makes them. One the pull couldn't store
+is Storing Failed: Store Again stores it in full, once the cause is fixed.
 """
 
 import frappe
 from frappe import _
 from frappe.model.document import Document
 
+from ksef_bridge.client import KSeFError
 from ksef_bridge.purchase_invoice import try_draft
-from ksef_bridge.store import apply_xml, read_xml
+from ksef_bridge.store import STORING_FAILED, apply_xml, read_xml
 
 
 class KSeFInvoice(Document):
@@ -36,8 +38,8 @@ class KSeFInvoice(Document):
 		buyer_name: DF.Data | None
 		buyer_nip: DF.Data | None
 		company: DF.Link | None
-		corrected_invoice_number: DF.Data | None
-		corrected_ksef_number: DF.Data | None
+		corrected_invoice_number: DF.LongText | None
+		corrected_ksef_number: DF.LongText | None
 		correction_reason: DF.SmallText | None
 		currency: DF.Link | None
 		due_date: DF.Date | None
@@ -52,7 +54,7 @@ class KSeFInvoice(Document):
 		ksef_connection: DF.Link | None
 		ksef_number: DF.Data
 		net_total: DF.Currency
-		order_numbers: DF.SmallText | None
+		order_numbers: DF.LongText | None
 		other_bank_accounts: DF.SmallText | None
 		paid: DF.Check
 		payment_date: DF.Date | None
@@ -65,7 +67,9 @@ class KSeFInvoice(Document):
 		seller_name: DF.Data | None
 		seller_nip: DF.Data | None
 		split_payment: DF.Check
-		status: DF.Literal["New", "Purchase Invoice Drafted", "Linked", "Ignored", "Needs Review"]
+		status: DF.Literal[
+			"New", "Purchase Invoice Drafted", "Linked", "Ignored", "Needs Review", "Storing Failed"
+		]
 		status_reason: DF.SmallText | None
 		taxes: DF.Table[KSeFInvoiceTax]
 		vat_total: DF.Currency
@@ -105,6 +109,8 @@ def ignore(name: str, reason: str) -> None:
 	doc.check_permission("write")
 	if doc.purchase_invoice:
 		frappe.throw(_("{0} has the Purchase Invoice {1}").format(name, doc.purchase_invoice))
+	if doc.status == STORING_FAILED:
+		frappe.throw(_("{0} isn't stored in full: Store Again first").format(name))
 	if not (reason or "").strip():
 		frappe.throw(_("Say why it is ignored"))
 	doc.db_set({"status": "Ignored", "status_reason": reason.strip()})
@@ -132,6 +138,8 @@ def parse_again(name: str) -> None:
 	doc.check_permission("write")
 	if doc.purchase_invoice:
 		frappe.throw(_("{0} has the Purchase Invoice {1}").format(name, doc.purchase_invoice))
+	if doc.status == STORING_FAILED:
+		frappe.throw(_("{0} isn't stored in full: Store Again instead").format(name))
 	company_nip = frappe.db.get_value("KSeF Connection", doc.ksef_connection, "nip")
 	reasons = apply_xml(doc, read_xml(doc), company_nip)
 	if doc.status in ("New", "Needs Review"):
@@ -139,3 +147,31 @@ def parse_again(name: str) -> None:
 		doc.status_reason = "\n".join(reasons) or None
 	doc.flags.ignore_permissions = True
 	doc.save()
+
+
+@frappe.whitelist(methods=["POST"])
+def store_again(name: str) -> dict:
+	"""
+	Store in full, now, a KSeF Invoice the pull set aside (Storing Failed), from its XML, downloaded again if
+	it isn't attached
+	"""
+	from ksef_bridge.pull import BudgetSpent, store_set_aside_invoice
+
+	doc = frappe.get_doc("KSeF Invoice", name)
+	doc.check_permission("write")
+	if doc.status != STORING_FAILED:
+		frappe.throw(_("{0} is stored already").format(name))
+	connection = frappe.get_doc("KSeF Connection", doc.ksef_connection)
+	try:
+		error = store_set_aside_invoice(connection, doc)
+	except (BudgetSpent, KSeFError) as download_error:
+		frappe.throw(_("The XML couldn't be downloaded again: {0}").format(download_error))
+	if error:
+		frappe.log_error(
+			title=_("The KSeF invoice {0} couldn't be stored again").format(name),
+			message=error,
+			reference_doctype="KSeF Invoice",
+			reference_name=name,
+		)
+	doc.reload()
+	return {"status": doc.status, "reason": doc.status_reason}

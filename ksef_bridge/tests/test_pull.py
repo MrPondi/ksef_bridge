@@ -6,11 +6,13 @@ from unittest.mock import patch
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from ksef_bridge import pull, store
+from ksef_bridge import pull, purchase_invoice, store
 from ksef_bridge.client import KSeFError, KSeFRateLimited
+from ksef_bridge.ksef_bridge.doctype.ksef_invoice import ksef_invoice
 from ksef_bridge.pull import WINDOW_DAYS, Limits
 from ksef_bridge.tests.fixtures import (
 	BUYER_NIP,
+	CORRECTION,
 	SELLER_NIP,
 	SPLIT_PAYMENT,
 	SUPPLIER,
@@ -225,22 +227,119 @@ class TestPull(PullTestCase):
 		self.assertIn("are spent", message)
 		self.assertEqual(len(self.client.downloads), 1)
 
-	def test_an_invoice_that_cant_be_stored_stops_the_run_before_it(self):
-		self.client.pages = [page(self.vat, self.split_payment)]
+	def fail_to_store(self, *ksef_numbers, error=None):
+		"""
+		Make storing the invoices of these KSeF numbers fail, as a bug would, while the patch lasts
+		"""
 		real_store_invoice = store.store_invoice
 
 		def store_invoice(connection, meta, xml, ksef_hash=None):
-			if meta["ksefNumber"] == self.split_payment["ksefNumber"]:
-				raise ValueError("a bug")
+			if meta["ksefNumber"] in ksef_numbers:
+				raise error or ValueError("a bug")
 			return real_store_invoice(connection, meta, xml, ksef_hash)
 
-		with patch.object(pull, "store_invoice", side_effect=store_invoice):
+		return patch.object(pull, "store_invoice", side_effect=store_invoice)
+
+	def test_an_invoice_that_cant_be_stored_is_set_aside_and_the_run_goes_on(self):
+		self.client.pages = [page(self.vat, self.split_payment)]
+		with self.fail_to_store(self.vat["ksefNumber"]):
 			message = self.run_pull()
-		self.assertIn("couldn't be stored", message)
+		self.assertIn("1 new invoices stored", message)
+		self.assertIn(f"set aside, Storing Failed: {self.vat['ksefNumber']}", message)
+		self.assertEqual(self.connection.synced_up_to, self.synced_up_to(HWM))
+		self.assertTrue(frappe.db.exists("KSeF Invoice", self.split_payment["ksefNumber"]))
+		self.log_error.assert_called_once()
+
+		# Kept as far as it can be: its KSeF number, what KSeF's list says, the error and the XML
+		invoice = frappe.get_doc("KSeF Invoice", self.vat["ksefNumber"])
+		self.assertEqual(invoice.status, "Storing Failed")
+		self.assertIn("ValueError('a bug')", invoice.status_reason)
+		self.assertEqual(invoice.invoice_number, "FV/D40A2D/1")
+		self.assertEqual(invoice.seller_nip, SELLER_NIP)
+		self.assertEqual(invoice.company, self.connection.company)
+		self.assertEqual(invoice.xml_hash, self.vat["invoiceHash"])
+		self.assertEqual(store.read_xml(invoice), read_xml(VAT))
+		self.assertEqual(invoice.items, [])
+
+	def test_the_next_run_stores_an_invoice_set_aside(self):
+		files = {"attached_to_doctype": "KSeF Invoice", "attached_to_name": self.vat["ksefNumber"]}
+		# A site that pulled the invoice for real has its File already
+		files_before = frappe.db.count("File", files)
+		self.client.pages = [page(self.vat)]
+		with self.fail_to_store(self.vat["ksefNumber"]):
+			self.run_pull()
+		message = self.run_pull()
+		self.assertIn("1 set aside before stored now", message)
+		# From the XML it kept: not downloaded again
+		self.assertEqual(self.client.downloads, [self.vat["ksefNumber"]])
+		invoice = frappe.get_doc("KSeF Invoice", self.vat["ksefNumber"])
+		self.assertEqual(invoice.status, "New")
+		self.assertIn("isn't ticked", invoice.status_reason)
+		self.assertEqual(len(invoice.items), 3)
+		self.assertEqual(invoice.xml_hash, self.vat["invoiceHash"])
+		self.assertEqual(self.connection.suppliers[0].seller_nip, SELLER_NIP)
+		# Its XML is attached once only
+		self.assertEqual(frappe.db.count("File", files), files_before + 1)
+
+	def test_an_invoice_still_failing_stays_set_aside_without_a_new_error_log(self):
+		self.client.pages = [page(self.vat)]
+		with self.fail_to_store(self.vat["ksefNumber"]):
+			self.run_pull()
+		with patch.object(pull, "store_again", side_effect=ValueError("the same bug")):
+			message = self.run_pull()
+		self.assertIn(f"1 set aside before still couldn't be stored: {self.vat['ksefNumber']}", message)
+		invoice = frappe.get_doc("KSeF Invoice", self.vat["ksefNumber"])
+		self.assertEqual(invoice.status, "Storing Failed")
+		self.assertIn("the same bug", invoice.status_reason)
+		self.log_error.assert_called_once()
+
+	def test_store_again_stores_an_invoice_set_aside_at_once(self):
+		self.client.pages = [page(self.vat)]
+		with self.fail_to_store(self.vat["ksefNumber"]):
+			self.run_pull()
+		result = ksef_invoice.store_again(self.vat["ksefNumber"])
+		self.assertEqual(result["status"], "New")
+		self.assertEqual(len(frappe.get_doc("KSeF Invoice", self.vat["ksefNumber"]).items), 3)
+		self.assertRaises(frappe.ValidationError, ksef_invoice.store_again, self.vat["ksefNumber"])
+
+	def test_an_invoice_set_aside_without_its_xml_is_downloaded_again(self):
+		self.client.pages = [page(self.vat)]
+		with (
+			self.fail_to_store(self.vat["ksefNumber"]),
+			patch.object(store, "attach_xml", side_effect=OSError("disk full")),
+		):
+			self.run_pull()
+		invoice = frappe.get_doc("KSeF Invoice", self.vat["ksefNumber"])
+		self.assertEqual(invoice.status, "Storing Failed")
+		self.assertFalse(invoice.xml_file)
+		self.assertIn("disk full", invoice.status_reason)
+
+		message = self.run_pull()
+		self.assertIn("1 set aside before stored now", message)
+		self.assertEqual(self.client.downloads, [self.vat["ksefNumber"]] * 2)
+		invoice.reload()
+		self.assertEqual(invoice.status, "New")
+		self.assertEqual(store.read_xml(invoice), read_xml(VAT))
+
+	def test_an_invoice_that_cant_even_be_set_aside_stops_the_run_before_it(self):
+		self.client.pages = [page(self.vat, self.split_payment)]
+		with (
+			self.fail_to_store(self.split_payment["ksefNumber"]),
+			patch.object(pull, "set_aside", side_effect=ValueError("the database is full")),
+		):
+			message = self.run_pull()
+		self.assertIn("nor set aside", message)
 		self.assertTrue(frappe.db.exists("KSeF Invoice", self.vat["ksefNumber"]))
 		self.assertFalse(frappe.db.exists("KSeF Invoice", self.split_payment["ksefNumber"]))
 		self.assertEqual(self.connection.synced_up_to, self.synced_up_to(self.vat["permanentStorageDate"]))
-		self.log_error.assert_called_once()
+
+	def test_the_database_failing_for_a_moment_stops_the_run_before_the_invoice(self):
+		self.client.pages = [page(self.vat)]
+		with self.fail_to_store(self.vat["ksefNumber"], error=frappe.QueryDeadlockError("deadlock")):
+			message = self.run_pull()
+		self.assertIn("couldn't be stored", message)
+		self.assertFalse(frappe.db.exists("KSeF Invoice", self.vat["ksefNumber"]))
+		self.assertIsNone(self.connection.synced_up_to)
 
 	def test_ksef_failing_stops_the_run_and_is_logged(self):
 		self.client.invoices[self.vat["ksefNumber"]] = KSeFError("KSeF answered 500")
@@ -285,6 +384,58 @@ class TestStore(PullTestCase):
 		self.assertEqual(invoice.invoice_number, "FV/D40A2D/1")
 		self.assertEqual(invoice.grand_total, 291.53)
 		self.assertTrue(invoice.xml_file)
+
+	def test_a_long_seller_name_and_invoice_number_are_stored(self):
+		# FA(3) allows names of 512 characters and numbers of 256
+		name = "Hurtownia Ogrodnicza " + "Bardzo Długa Nazwa " * 25
+		name = name[:512].strip()
+		number = "FV/" + "1234567890" * 25
+		xml = (
+			read_xml(VAT)
+			.decode()
+			.replace("<Nazwa>Testowa Hurtownia 7494126630 sp. z o.o.</Nazwa>", f"<Nazwa>{name}</Nazwa>")
+			.replace("<P_2>FV/D40A2D/1</P_2>", f"<P_2>{number}</P_2>")
+			.encode()
+		)
+		meta = read_metadata(
+			VAT, invoiceHash=None, invoiceNumber=number, seller={"nip": SELLER_NIP, "name": name}
+		)
+		invoice = store.store_invoice(self.connection, meta, xml)
+		invoice.reload()
+		self.assertEqual(invoice.status, "New")
+		self.assertEqual(invoice.seller_name, name)
+		self.assertEqual(invoice.invoice_number, number)
+		self.connection.reload()
+		self.assertEqual(self.connection.suppliers[0].seller_name, name)
+
+	def test_a_correction_of_many_invoices_is_stored(self):
+		# A year-end rebate corrects every invoice of the year: FA(3) allows 50,000
+		corrected = [f"{SELLER_NIP}-20261213-5DF{index:03X}400000-E6" for index in range(120)]
+		original = read_xml(CORRECTION).decode()
+		start = original.index("<DaneFaKorygowanej>")
+		end = original.index("</DaneFaKorygowanej>") + len("</DaneFaKorygowanej>")
+		entries = "".join(
+			"<DaneFaKorygowanej><DataWystFaKorygowanej>2026-12-13</DataWystFaKorygowanej>"
+			f"<NrFaKorygowanej>FV/D40A2D/{index}</NrFaKorygowanej><NrKSeF>1</NrKSeF>"
+			f"<NrKSeFFaKorygowanej>{number}</NrKSeFFaKorygowanej></DaneFaKorygowanej>"
+			for index, number in enumerate(corrected, 1)
+		)
+		xml = (original[:start] + entries + original[end:]).encode()
+		invoice = store.store_invoice(self.connection, read_metadata(CORRECTION, invoiceHash=None), xml)
+		invoice.reload()
+		self.assertEqual(invoice.status, "New")
+		self.assertEqual(invoice.corrected_ksef_number.splitlines(), corrected)
+		self.assertEqual(len(invoice.corrected_invoice_number.splitlines()), 120)
+
+	def test_a_purchase_invoice_that_fails_to_draft_leaves_the_invoice_stored(self):
+		with patch.object(purchase_invoice, "process_stored_invoice", side_effect=ValueError("a bug")):
+			invoice = store.store_invoice(self.connection, read_metadata(VAT), read_xml(VAT))
+		invoice.reload()
+		self.assertEqual(invoice.status, "Needs Review")
+		self.assertIn("couldn't be drafted", invoice.status_reason)
+		self.assertEqual(len(invoice.items), 3)
+		self.assertTrue(invoice.xml_file)
+		self.log_error.assert_called_once()
 
 	def test_the_stored_hook_is_called_and_one_that_fails_is_logged(self):
 		calls = []

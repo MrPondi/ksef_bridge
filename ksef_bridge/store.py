@@ -5,7 +5,9 @@ Purchase Invoice when its seller is ticked for import (purchase_invoice.py), and
 hook `ksef_invoice_stored` are called with it.
 
 An invoice that can't be read, or isn't what KSeF says it is, is stored all the same, as Needs Review, with
-the reason: never dropped.
+the reason: never dropped. One whose storing fails all the same (a bug, a value the doctype can't hold) is
+set aside: kept as far as it can be, its KSeF number, what KSeF's list says of it and its XML, as Storing
+Failed, with the error, for the pull to carry on past it. Store Again, or the next pull, stores it in full.
 """
 
 import hashlib
@@ -13,12 +15,13 @@ from base64 import b64encode
 
 import frappe
 from frappe import _
-from frappe.utils import cstr
+from frappe.utils import cstr, strip_html
 
 from ksef_bridge.invoice_xml import parse_invoice
 from ksef_bridge.utils import normalise_nip, parse_ksef_datetime, to_system_datetime
 
 KSEF_INVOICE = "KSeF Invoice"
+STORING_FAILED = "Storing Failed"
 HOOK = "ksef_invoice_stored"
 # KSeF's invoice types in the metadata, as FA(3) names them
 INVOICE_TYPES = {
@@ -40,20 +43,149 @@ def store_invoice(connection, meta: dict, xml: bytes, ksef_hash: str | None = No
 	doc.update(fields_from_metadata(meta))
 	doc.company = connection.company
 	doc.ksef_connection = connection.name
+	fill_and_save(doc, connection, xml, (meta.get("invoiceHash"), ksef_hash))
+	return doc
 
-	reasons = apply_xml(doc, xml, connection.nip, (meta.get("invoiceHash"), ksef_hash))
+
+def store_again(connection, doc, xml: bytes, ksef_hash: str | None = None):
+	"""
+	Store in full a KSeF Invoice that was set aside (Storing Failed), from its XML
+	"""
+	if doc.status != STORING_FAILED:
+		frappe.throw(_("{0} is stored already").format(doc.name))
+	# A set-aside invoice keeps the hash KSeF gave, to check its XML against
+	fill_and_save(doc, connection, xml, (doc.xml_hash, ksef_hash))
+	return doc
+
+
+def fill_and_save(doc, connection, xml: bytes, expected_hashes) -> None:
+	reasons = apply_xml(doc, xml, connection.nip, expected_hashes)
 	doc.status = "Needs Review" if reasons else "New"
 	doc.status_reason = "\n".join(reasons) or None
-	doc.insert(ignore_permissions=True)
-	attach_xml(doc, xml)
+	if doc.is_new():
+		doc.insert(ignore_permissions=True)
+	else:
+		doc.flags.ignore_permissions = True
+		doc.save()
+	if not doc.xml_file:
+		attach_xml(doc, xml)
 	note_seller(connection, doc.seller_nip, doc.seller_name)
 
 	if doc.status == "New":
-		from ksef_bridge.purchase_invoice import process_stored_invoice
-
-		process_stored_invoice(doc)
+		draft_stored_invoice(doc)
 	run_stored_hooks(doc)
+
+
+def draft_stored_invoice(doc) -> None:
+	"""
+	Draft a newly stored invoice's Purchase Invoice, when its seller is ticked. One that fails for a reason
+	nobody foresaw (try_draft keeps those it foresaw) is rolled back alone and logged: the invoice stays
+	stored, Needs Review, for a person to draft once the cause is fixed.
+	"""
+	from ksef_bridge.purchase_invoice import process_stored_invoice
+
+	savepoint = "ksef_process_stored_invoice"
+	frappe.db.savepoint(savepoint)
+	try:
+		process_stored_invoice(doc)
+	except Exception as error:
+		frappe.db.rollback(save_point=savepoint)
+		frappe.clear_messages()
+		frappe.log_error(
+			title=_("The Purchase Invoice of {0} couldn't be drafted").format(doc.name),
+			reference_doctype=KSEF_INVOICE,
+			reference_name=doc.name,
+		)
+		doc.reload()
+		doc.db_set(
+			{
+				"status": "Needs Review",
+				"status_reason": _("The Purchase Invoice couldn't be drafted: {0}").format(
+					describe_error(error)
+				),
+			}
+		)
+
+
+def set_aside(connection, meta: dict, xml: bytes, ksef_hash: str | None, error: Exception):
+	"""
+	Keep what can be kept of an invoice that couldn't be stored: a KSeF Invoice of its KSeF number, Storing
+	Failed with the error, with what KSeF's list says of it when that can be saved, and its XML attached when
+	that can be. Raises only when not even its KSeF number can be saved: storing anything fails then, not this
+	invoice alone.
+	"""
+	reason = set_aside_reason(error)
+	summary = {
+		key: value
+		for key, value in fields_from_metadata(meta).items()
+		if key
+		in (
+			"invoice_number",
+			"issue_date",
+			"acquisition_date",
+			"permanent_storage_date",
+			"seller_nip",
+			"seller_name",
+			"grand_total",
+			"invoice_type",
+			"form_code",
+		)
+	}
+	for fields in (summary, {}):
+		savepoint = "ksef_set_aside"
+		frappe.db.savepoint(savepoint)
+		try:
+			doc = frappe.new_doc(KSEF_INVOICE)
+			doc.update(fields)
+			doc.update(
+				{
+					"ksef_number": meta.get("ksefNumber"),
+					"company": connection.company,
+					"ksef_connection": connection.name,
+					"status": STORING_FAILED,
+					"status_reason": reason,
+					"xml_hash": ksef_hash or meta.get("invoiceHash"),
+				}
+			)
+			doc.insert(ignore_permissions=True)
+			break
+		except Exception:
+			frappe.db.rollback(save_point=savepoint)
+			frappe.clear_messages()
+			if not fields:
+				raise
+
+	savepoint = "ksef_set_aside_xml"
+	frappe.db.savepoint(savepoint)
+	try:
+		attach_xml(doc, xml)
+	except Exception as attach_error:
+		frappe.db.rollback(save_point=savepoint)
+		frappe.clear_messages()
+		doc.db_set(
+			"status_reason",
+			reason
+			+ "\n"
+			+ _("Its XML couldn't be attached either ({0}): Store Again downloads it again").format(
+				describe_error(attach_error)
+			),
+			update_modified=False,
+		)
 	return doc
+
+
+def set_aside_reason(error: Exception) -> str:
+	return _(
+		"The invoice couldn't be stored: {0}. Store Again, or the next pull, stores it once that's fixed."
+	).format(describe_error(error))
+
+
+def describe_error(error: Exception, max_length: int = 1000) -> str:
+	if isinstance(error, frappe.ValidationError):
+		text = strip_html(str(error)) or error.__class__.__name__
+	else:
+		text = repr(error)
+	return text if len(text) <= max_length else text[: max_length - 1] + "…"
 
 
 def apply_xml(doc, xml: bytes, company_nip: str, expected_hashes=()) -> list[str]:

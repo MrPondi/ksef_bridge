@@ -83,7 +83,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "New\nPurchase Invoice Drafted\nLinked\nIgnored\nNeeds Review",
+   "options": "New\nPurchase Invoice Drafted\nLinked\nIgnored\nNeeds Review\nStoring Failed",
    "read_only": 1
   },
   {
@@ -137,6 +137,7 @@
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Invoice Number",
+   "length": 256,
    "read_only": 1
   },
   {
@@ -194,6 +195,7 @@
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Seller",
+   "length": 512,
    "read_only": 1
   },
   {
@@ -216,6 +218,7 @@
    "fieldname": "buyer_name",
    "fieldtype": "Data",
    "label": "Buyer",
+   "length": 512,
    "read_only": 1
   },
   {
@@ -316,6 +319,7 @@
    "fieldname": "payment_form",
    "fieldtype": "Data",
    "label": "Payment Form",
+   "length": 256,
    "read_only": 1
   },
   {
@@ -368,19 +372,19 @@
   },
   {
    "fieldname": "order_numbers",
-   "fieldtype": "Small Text",
+   "fieldtype": "Long Text",
    "label": "Order Numbers",
    "read_only": 1
   },
   {
    "fieldname": "corrected_ksef_number",
-   "fieldtype": "Data",
+   "fieldtype": "Long Text",
    "label": "Corrects KSeF Number",
    "read_only": 1
   },
   {
    "fieldname": "corrected_invoice_number",
-   "fieldtype": "Data",
+   "fieldtype": "Long Text",
    "label": "Corrects Invoice Number",
    "read_only": 1
   },
@@ -435,7 +439,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-13 12:00:00.000000",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSeF Bridge",
  "name": "KSeF Invoice",
