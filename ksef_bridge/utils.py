@@ -3,7 +3,6 @@ Small helpers shared by the app: whether the site may call outside services, NIP
 and the database errors that pass
 """
 
-import json
 import logging
 import re
 from datetime import UTC, date, datetime, time
@@ -45,8 +44,7 @@ def read_site_config() -> dict:
 	The site's own site_config.json, without the bench's common_site_config.json; empty if it can't be read
 	"""
 	try:
-		with open(frappe.get_site_path("site_config.json")) as config:
-			values = json.load(config)
+		values = frappe.get_file_json(frappe.get_site_path("site_config.json"))
 	except (OSError, ValueError):
 		return {}
 	return values if isinstance(values, dict) else {}
