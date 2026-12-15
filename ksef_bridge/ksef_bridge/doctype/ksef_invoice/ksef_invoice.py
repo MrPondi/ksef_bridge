@@ -19,6 +19,7 @@ from ksef_bridge.purchase_invoice import (
 	NEEDS_REVIEW,
 	NO_SUPPLIER,
 	NOT_COPIED,
+	PARTLY_COPIED,
 	get_current_purchase_invoice,
 	try_make,
 )
@@ -80,6 +81,7 @@ class KSeFInvoice(Document):
 			"New",
 			"No Supplier",
 			"Copied",
+			"Partly Copied",
 			"Not Copied",
 			"Linked",
 			"Ignored",
@@ -110,8 +112,8 @@ class KSeFInvoice(Document):
 def make_purchase_invoice(name: str) -> dict:
 	"""
 	Copy a KSeF Invoice into its Purchase Invoice now, as a draft for the person to finish and submit: one the
-	app didn't make on its own (Not Copied or Needs Review, with why), or again, once its copy is cancelled or
-	deleted
+	app didn't make on its own (Not Copied or Needs Review, with why), or again, once its copy (a draft Partly
+	Copied included) is cancelled or deleted
 	"""
 	doc = frappe.get_doc("KSeF Invoice", name)
 	doc.check_permission("write")
@@ -165,7 +167,7 @@ def parse_again(name: str) -> None:
 		frappe.throw(_("{0} isn't stored in full: Store Again instead").format(name))
 	company_nip = frappe.db.get_value("KSeF Connection", doc.ksef_connection, "nip")
 	reasons = apply_xml(doc, read_xml(doc), company_nip)
-	if reasons and doc.status in ("New", NO_SUPPLIER, NOT_COPIED, NEEDS_REVIEW):
+	if reasons and doc.status in ("New", NO_SUPPLIER, NOT_COPIED, PARTLY_COPIED, NEEDS_REVIEW):
 		doc.status, doc.status_reason = NEEDS_REVIEW, "\n".join(reasons)
 	elif doc.status == NEEDS_REVIEW:
 		doc.status, doc.status_reason = "New", None

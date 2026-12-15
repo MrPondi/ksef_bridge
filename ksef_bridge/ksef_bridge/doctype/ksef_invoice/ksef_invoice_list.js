@@ -8,6 +8,7 @@ frappe.listview_settings["KSeF Invoice"] = {
 			New: "blue",
 			"No Supplier": "darkgrey",
 			Copied: "green",
+			"Partly Copied": "orange",
 			"Not Copied": "yellow",
 			Linked: "green",
 			Ignored: "gray",

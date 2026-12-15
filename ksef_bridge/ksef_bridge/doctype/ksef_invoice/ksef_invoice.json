@@ -83,7 +83,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "New\nNo Supplier\nCopied\nNot Copied\nLinked\nIgnored\nNeeds Review\nStoring Failed",
+   "options": "New\nNo Supplier\nCopied\nPartly Copied\nNot Copied\nLinked\nIgnored\nNeeds Review\nStoring Failed",
    "read_only": 1
   },
   {
@@ -439,7 +439,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-15 12:00:00.000000",
+ "modified": "2026-12-15 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSeF Bridge",
  "name": "KSeF Invoice",

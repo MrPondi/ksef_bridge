@@ -140,8 +140,9 @@ def fetch_now(connection: str) -> str:
 @frappe.whitelist(methods=["POST"])
 def make_purchase_invoices(connection: str) -> str:
 	"""
-	Queue the Purchase Invoices of the connection's invoices waiting (New, No Supplier, Not Copied): those
-	pulled while it made none, before their seller was a Supplier, or that couldn't be submitted
+	Queue the Purchase Invoices of the connection's invoices waiting (New, No Supplier, Not Copied, Partly
+	Copied whose draft was deleted): those pulled while it made none, before their seller was a Supplier, or
+	that couldn't be submitted
 	"""
 	doc = frappe.get_doc("KSeF Connection", connection)
 	doc.check_permission("write")
