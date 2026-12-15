@@ -66,6 +66,13 @@ class TestStatus(IntegrationTestCase):
 
 		self.connection.db_set("token_valid_to", add_days(today(), -1))
 		self.assertEqual(self.codes(), {"token_expired": "error"})
+		self.assertIn("no invoices are pulled", self.get_status()["alerts"][0]["message"])
+
+		# Entered by hand, it may be wrong: the pull goes on, and KSeF says whether the token holds
+		self.connection.db_set("token_valid_to_read", 0)
+		message = self.get_status()["alerts"][0]["message"]
+		self.assertIn("as its Valid To was entered", message)
+		self.assertNotIn("no invoices are pulled", message)
 
 	def test_a_token_whose_expiry_isnt_known_is_an_error(self):
 		self.connection.db_set("token_valid_to", None)
@@ -90,21 +97,20 @@ class TestStatus(IntegrationTestCase):
 		self.assertEqual(alert["code"], "pull_stale")
 		self.assertIn("KSeF refused the authentication", alert["message"])
 
-		# Never, on a connection made more than 6 hours ago
+	def test_no_successful_pull_recorded_yet_isnt_stale(self):
+		# As right after the field came, or the switch went on, on a connection made long ago
 		self.connection.db_set("last_successful_pull_on", None)
 		frappe.db.set_value(
 			"KSeF Connection",
 			self.connection.name,
 			"creation",
-			now_datetime() - timedelta(days=1),
+			now_datetime() - timedelta(days=30),
 			update_modified=False,
 		)
-		self.assertEqual(self.codes(), {"pull_stale": "error"})
-		self.assertIn("yet", self.get_status()["alerts"][0]["message"])
-
-	def test_a_new_connection_isnt_stale_yet(self):
-		self.connection.db_set("last_successful_pull_on", None)
-		self.assertEqual(self.codes(), {})
+		connection = self.get_status()
+		self.assertEqual(self.codes(), {"pull_not_recorded": "info"})
+		self.assertIn("recorded yet", connection["alerts"][0]["message"])
+		self.assertEqual(connection["status"], "OK")
 
 	def test_a_site_whose_integrations_are_off_says_so_and_isnt_stale(self):
 		self.integrations_live.return_value = False
@@ -117,6 +123,10 @@ class TestStatus(IntegrationTestCase):
 		self.connection.db_set("token_valid_to", add_days(today(), -1))
 		levels = [alert["level"] for alert in self.get_status()["alerts"]]
 		self.assertEqual(levels, ["error", "warning"])
+		self.integrations_live.return_value = True
+		self.connection.db_set("last_successful_pull_on", None)
+		levels = [alert["level"] for alert in self.get_status()["alerts"]]
+		self.assertEqual(levels, ["error", "info"])
 
 	def test_a_disabled_connection_needs_no_one(self):
 		self.connection.db_set({"enabled": 0, "token_valid_to": add_days(today(), -1)})

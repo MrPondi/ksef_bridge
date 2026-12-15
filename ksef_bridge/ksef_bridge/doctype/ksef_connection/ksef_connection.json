@@ -94,11 +94,11 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "The token's last day: read from the token when it carries it, or from KSeF by Test Connection. Else copy it from the KSeF portal (the Ministry's taxpayer app lists the tokens with their Valid To): required with a token. The form and the workspace warn 14 days before it, and again 3 days before.",
+   "description": "The token's last day: read from the token when it carries it, or from KSeF by Test Connection. Else copy it from the KSeF portal (the Ministry's taxpayer app lists the tokens with their Valid To): required while the connection is enabled with a token. A date entered by hand only warns: the pull stops on its own only at a date read from the token or KSeF. The form and the workspace warn 14 days before it, and again 3 days before.",
    "fieldname": "token_valid_to",
    "fieldtype": "Date",
    "label": "Token Valid To",
-   "mandatory_depends_on": "eval:doc.ksef_token",
+   "mandatory_depends_on": "eval:doc.enabled && doc.ksef_token",
    "read_only_depends_on": "eval:doc.token_valid_to_read"
   },
   {
@@ -149,7 +149,7 @@
    "read_only": 1
   },
   {
-   "description": "When a pull last asked KSeF to the end (or until the hour's budget of requests). The workspace flags the connection once no pull has succeeded for 6 hours.",
+   "description": "When a pull last asked KSeF to the end (or until the hour's budget of requests). The workspace flags the connection once no pull has succeeded for 6 hours since.",
    "fieldname": "last_successful_pull_on",
    "fieldtype": "Datetime",
    "label": "Last Successful Pull On",
@@ -190,7 +190,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-15 18:00:00.000000",
+ "modified": "2026-12-15 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSeF Bridge",
  "name": "KSeF Connection",

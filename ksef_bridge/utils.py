@@ -3,6 +3,8 @@ Small helpers shared by the app: whether the site may call outside services, NIP
 and the database errors that pass
 """
 
+import json
+import logging
 import re
 from datetime import UTC, date, datetime, time
 from zoneinfo import ZoneInfo
@@ -21,13 +23,49 @@ class IntegrationsOff(Exception):
 	"""
 
 
+# What turns it on, case aside; anything else, or nothing, is off
+INTEGRATIONS_ON = ("1", "true", "yes", "on")
+
+
 def integrations_live() -> bool:
 	"""
-	Whether this site may call outside services (KSeF, the VAT white list): only when its site config sets
-	`integrations_live` (`bench --site <site> set-config integrations_live 1`). Off unless set, so a site
-	restored or copied from another never does.
+	Whether this site may call outside services (KSeF, the VAT white list): only when the site's own
+	site_config.json sets `integrations_live` to 1, true, yes or on (`bench --site <site> set-config -p
+	integrations_live 1`). Not `frappe.conf`, which also takes common_site_config.json, shared by every site of
+	the bench. Off unless set, so a site restored or copied from another never does.
 	"""
-	return cstr(frappe.conf.get(INTEGRATIONS_LIVE)).strip().lower() in ("1", "true", "yes", "on")
+	value = read_site_config().get(INTEGRATIONS_LIVE)
+	if isinstance(value, bool):
+		return value
+	return cstr(value).strip().lower() in INTEGRATIONS_ON
+
+
+def read_site_config() -> dict:
+	"""
+	The site's own site_config.json, without the bench's common_site_config.json; empty if it can't be read
+	"""
+	try:
+		with open(frappe.get_site_path("site_config.json")) as config:
+			values = json.load(config)
+	except (OSError, ValueError):
+		return {}
+	return values if isinstance(values, dict) else {}
+
+
+def skipped(what: str) -> None:
+	"""
+	A scheduled job or hook skipped while integrations are off: a warning in logs/ksef_bridge.log (and the
+	site's), once a run (a job, a request)
+	"""
+	seen = frappe.flags.setdefault("ksef_bridge_skipped", set())
+	if what in seen:
+		return
+	seen.add(what)
+	logger = frappe.logger("ksef_bridge", allow_site=True)
+	# Kept whatever the bench's log level (ERROR in production)
+	if logger.level > logging.WARNING:
+		logger.setLevel(logging.WARNING)
+	logger.warning(f"{what}: skipped, as {INTEGRATIONS_LIVE} isn't set in the site's config")
 
 
 def integrations_off_message(service: str) -> str:

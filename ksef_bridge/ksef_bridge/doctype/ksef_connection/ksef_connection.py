@@ -70,7 +70,7 @@ class KSeFConnection(Document):
 	def read_token(self):
 		"""
 		Read the reference number, NIP and expiry a newly pasted token carries; one that carries no expiry
-		takes the Valid To entered with it, as the KSeF portal shows it. An enabled connection with a token
+		takes the Valid To entered in the same save, as the KSeF portal shows it, never the token before's. An enabled connection with a token
 		needs its last day, so the form and the workspace can warn before it.
 		"""
 		token = (self.ksef_token or "").strip()
@@ -88,8 +88,8 @@ class KSeFConnection(Document):
 			if info.valid_to:
 				self.token_valid_to, self.token_valid_to_read = info.valid_to, 1
 			else:
-				if self.token_valid_to_read and not valid_to_entered:
-					# The last day read from the token before this one: not this one's
+				if not valid_to_entered:
+					# The last day of the token before this one, read or entered: not this one's
 					self.token_valid_to = None
 				self.token_valid_to_read = 0
 		if token and self.enabled and not self.token_valid_to:
@@ -183,6 +183,9 @@ def make_purchase_invoices(connection: str) -> str:
 	frappe.has_permission("Purchase Invoice", "submit", throw=True)
 	if not doc.draft_purchase_invoices:
 		frappe.throw(_("Tick Make Purchase Invoices first"))
+	if not integrations_live():
+		# Each with a bank account would be Not Copied, the VAT white list not asked
+		frappe.throw(integrations_off_message(_("The VAT white list")), title=_("Integrations are off"))
 	frappe.enqueue(
 		"ksef_bridge.purchase_invoice.make_waiting",
 		queue="long",

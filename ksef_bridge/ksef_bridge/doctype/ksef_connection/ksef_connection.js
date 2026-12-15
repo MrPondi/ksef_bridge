@@ -84,7 +84,7 @@ function show_alerts(frm) {
 	if (!alerts.length) return;
 	frm.dashboard.set_headline_alert(
 		alerts.map((alert) => frappe.utils.escape_html(alert.message)).join("<br>"),
-		alerts[0].level === "error" ? "red" : "orange"
+		{ error: "red", warning: "orange" }[alerts[0].level] || "blue"
 	);
 }
 
@@ -96,8 +96,8 @@ function read_token_expiry(frm) {
 	if (match) {
 		frm.set_value("token_valid_to_read", 1);
 		frm.set_value("token_valid_to", `${match[1]}-${match[2]}-${match[3]}`);
-	} else if (frm.doc.token_valid_to_read) {
-		// The last day of the token before: this one's is entered
+	} else {
+		// The last day of the token before, read or entered: this one's is entered
 		frm.set_value("token_valid_to_read", 0);
 		frm.set_value("token_valid_to", null);
 	}

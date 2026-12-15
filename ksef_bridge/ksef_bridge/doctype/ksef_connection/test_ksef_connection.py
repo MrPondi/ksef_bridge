@@ -62,6 +62,25 @@ class TestKSeFConnection(IntegrationTestCase):
 		self.connection.token_valid_to = "2026-01-01"
 		self.assertRaisesRegex(frappe.ValidationError, "expired", self.connection.save)
 
+	def test_a_new_token_never_keeps_the_date_entered_for_the_one_before(self):
+		self.connection.ksef_token = make_token(expires=None)
+		self.connection.token_valid_to = "2027-03-31"
+		self.connection.save()
+		self.assertFalse(self.connection.token_valid_to_read)
+
+		# The renewal pasted without touching the date: the old token's date isn't the new one's
+		self.connection.ksef_token = make_token(expires=None)
+		self.assertRaisesRegex(
+			frappe.ValidationError, "Enter the KSeF token's Valid To", self.connection.save
+		)
+
+		# Pasted with its own date, it is taken
+		self.connection.reload()
+		self.connection.ksef_token = make_token(expires=None)
+		self.connection.token_valid_to = "2027-09-30"
+		self.connection.save()
+		self.assertEqual(getdate(self.connection.token_valid_to), getdate("2027-09-30"))
+
 	def test_a_new_connection_with_a_token_without_its_expiry_needs_one(self):
 		self.assertRaisesRegex(
 			frappe.ValidationError,
@@ -144,6 +163,16 @@ class TestKSeFConnection(IntegrationTestCase):
 		from_connection.assert_not_called()
 		self.assertFalse(result["ok"])
 		self.assertIn("integrations are off", result["message"])
+
+		self.connection.db_set("draft_purchase_invoices", 1)
+		with patch.object(frappe, "enqueue") as enqueue:
+			self.assertRaisesRegex(
+				frappe.ValidationError,
+				"integrations are off",
+				ksef_connection.make_purchase_invoices,
+				self.connection.name,
+			)
+		enqueue.assert_not_called()
 
 		with patch("ksef_bridge.pull.enqueue_pull") as enqueue_pull:
 			self.assertRaisesRegex(

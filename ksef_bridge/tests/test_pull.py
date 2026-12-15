@@ -399,6 +399,14 @@ class TestPull(PullTestCase):
 		self.assertIn("expired", message)
 		self.assertEqual(self.client.queries, [])
 
+	def test_an_expiry_entered_by_hand_warns_but_doesnt_stop_the_pull(self):
+		# Entered by hand, it may be wrong: KSeF says whether the token holds
+		self.connection.db_set({"token_valid_to": "2026-01-01", "token_valid_to_read": 0})
+		self.client.pages = [page(self.vat)]
+		message = self.run_pull()
+		self.assertIn("1 new invoices stored", message)
+		self.assertTrue(self.client.queries)
+
 	def test_pull_all_queues_the_enabled_connections(self):
 		with patch.object(pull, "enqueue_pull") as enqueue_pull:
 			pull.pull_all()
@@ -410,11 +418,13 @@ class TestPull(PullTestCase):
 			patch.object(pull, "integrations_live", return_value=False),
 			patch.object(pull, "enqueue_pull") as enqueue_pull,
 			patch.object(pull.KSeFClient, "from_connection") as from_connection,
+			patch.object(pull, "skipped") as skipped,
 		):
 			pull.pull_all()
 			message = self.run_pull()
 		enqueue_pull.assert_not_called()
 		from_connection.assert_not_called()
+		self.assertEqual(skipped.call_count, 2)
 		self.assertIn("integrations are off", message)
 		self.assertEqual(self.client.queries, [])
 		self.log_error.assert_not_called()

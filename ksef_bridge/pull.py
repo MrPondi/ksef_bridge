@@ -52,6 +52,7 @@ from ksef_bridge.utils import (
 	integrations_live,
 	integrations_off_message,
 	parse_ksef_datetime,
+	skipped,
 	to_ksef_datetime,
 	to_system_datetime,
 )
@@ -104,11 +105,7 @@ def pull_all() -> None:
 	names = frappe.get_all(CONNECTION, filters={"enabled": 1}, pluck="name")
 	if names and not integrations_live():
 		# Quietly, once a run: a site restored or copied from another calls no outside service
-		frappe.logger("ksef_bridge").info(
-			_("{0}: the hourly pull of {1} is skipped").format(
-				integrations_off_message(SERVICE), ", ".join(names)
-			)
-		)
+		skipped("The hourly KSeF pull")
 		return
 	for name in names:
 		enqueue_pull(name)
@@ -134,10 +131,11 @@ def pull(connection: str) -> str:
 	if not doc.enabled:
 		return _("The KSeF Connection is disabled")
 	if not integrations_live():
-		message = integrations_off_message(SERVICE)
-		frappe.logger("ksef_bridge").info(f"{connection}: {message}")
-		return message
-	if doc.token_valid_to and getdate(doc.token_valid_to) < getdate(today()):
+		skipped(f"The KSeF pull of {connection}")
+		return integrations_off_message(SERVICE)
+	# Only a last day read from the token or from KSeF stops the pull: one entered by hand may be wrong, and
+	# KSeF says whether the token still holds (the form and the workspace warn of it all the same)
+	if doc.token_valid_to and doc.token_valid_to_read and getdate(doc.token_valid_to) < getdate(today()):
 		message = _("The KSeF token expired on {0}: paste a new one").format(
 			frappe.format(doc.token_valid_to, "Date")
 		)

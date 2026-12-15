@@ -57,7 +57,7 @@ from frappe.model.meta import get_field_precision
 from frappe.utils import cint, cstr, flt, getdate, strip_html, today
 
 from ksef_bridge.units import UnitNotFound, find_unit
-from ksef_bridge.utils import TRANSIENT_ERRORS, IntegrationsOff, normalise_nip
+from ksef_bridge.utils import TRANSIENT_ERRORS, IntegrationsOff, integrations_live, normalise_nip, skipped
 from ksef_bridge.white_list import is_account_on_white_list, normalise_account
 
 KSEF_INVOICE = "KSeF Invoice"
@@ -939,6 +939,10 @@ def pick_up_seller(seller_nip: str) -> None:
 	Supplier may have its NIP. As the pull does, as the system: whoever saved the Supplier may not make
 	Purchase Invoices.
 	"""
+	if not integrations_live():
+		# The VAT white list can't be asked: each would be Not Copied for it. Once a run, quietly
+		skipped("Picking up a seller's KSeF invoices")
+		return
 	# Queued by whoever saved a Supplier, an Item or a bank account, who may not make Purchase Invoices: the
 	# job runs as the system, as the pull does, and does only what the pull would
 	frappe.set_user("Administrator")  # nosemgrep: frappe-semgrep-rules.rules.security.frappe-setuser
@@ -956,6 +960,10 @@ def pick_up_waiting() -> None:
 	Daily: the invoices waiting for a Supplier (No Supplier) whose NIP one Supplier now has, should a change to
 	the Suppliers have missed `supplier_changed` (made in the database, or while the worker was down)
 	"""
+	if not integrations_live():
+		# The VAT white list can't be asked: each would be Not Copied for it. Once a run, quietly
+		skipped("Picking up the KSeF invoices waiting for a Supplier")
+		return
 	suppliers = get_suppliers_by_nip()
 	for nip in frappe.get_all(
 		KSEF_INVOICE, filters={"status": NO_SUPPLIER}, pluck="seller_nip", distinct=True
@@ -979,6 +987,10 @@ def try_again(seller_nip: str | None = None) -> None:
 	draft was deleted, the oldest first: those of one seller, or all. Daily, and queued once what stopped them
 	may be fixed. As the system, as the pull.
 	"""
+	if not integrations_live():
+		# The VAT white list can't be asked: each would be Not Copied for it. Once a run, quietly
+		skipped("Trying again the KSeF invoices not copied")
+		return
 	# Queued by whoever saved a Supplier, an Item or a bank account, who may not make Purchase Invoices: the
 	# job runs as the system, as the pull does, and does only what the pull would
 	frappe.set_user("Administrator")  # nosemgrep: frappe-semgrep-rules.rules.security.frappe-setuser

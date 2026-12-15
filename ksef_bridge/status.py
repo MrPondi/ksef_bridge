@@ -7,10 +7,12 @@ while, the site's integrations off. Nothing is emailed or notified from here: th
 
 - `connection`, `company`, `environment`, `enabled`;
 - `status`: "OK", "Warning", "Error" (the worst of its alerts), or "Disabled" (no alerts then);
-- `alerts`: a list of `{"level": "warning" | "error", "code": ..., "message": ...}`, the codes being
-  `integrations_off`, `no_token`, `token_expiry_unknown`, `token_expired`, `token_expiring` (a warning from
-  TOKEN_WARNING_DAYS before the token's last day, an error from TOKEN_URGENT_DAYS) and `pull_stale` (no pull
-  has succeeded for PULL_STALE_HOURS);
+- `alerts`: a list of `{"level": "error" | "warning" | "info", "code": ..., "message": ...}`, the worst
+  first, the codes being `integrations_off`, `no_token`, `token_expiry_unknown`, `token_expired`,
+  `token_expiring` (a warning from TOKEN_WARNING_DAYS before the token's last day, an error from
+  TOKEN_URGENT_DAYS), `pull_stale` (no pull has succeeded for PULL_STALE_HOURS since the last one recorded)
+  and `pull_not_recorded` (info: no successful pull recorded yet, as right after the field came, or the switch
+  went on; it says nothing of the status);
 - `token_valid_to`, `token_days_left`, `last_pull_on`, `last_successful_pull_on`, `last_pull_message`, and
   `integrations_live` (the site's).
 """
@@ -37,12 +39,14 @@ FIELDS = (
 	"enabled",
 	"ksef_token",
 	"token_valid_to",
+	"token_valid_to_read",
 	"last_pull_on",
 	"last_successful_pull_on",
 	"last_pull_message",
-	"creation",
 )
 LEVELS = {"warning": "Warning", "error": "Error"}
+# The order of the alerts, the worst first: info says nothing of the status
+RANKS = {"error": 0, "warning": 1, "info": 2}
 
 
 @frappe.whitelist(methods=["GET", "POST"])
@@ -116,7 +120,13 @@ def get_alerts(connection) -> list[dict]:
 			alert(
 				"error",
 				"token_expired",
-				_("The KSeF token expired on {0}: no invoices are pulled. Paste a new one.").format(valid_to),
+				_("The KSeF token expired on {0}: no invoices are pulled. Paste a new one.").format(valid_to)
+				if connection.token_valid_to_read
+				# Entered by hand: the pull goes on, and KSeF says whether the token holds
+				else _(
+					"The KSeF token expired on {0}, as its Valid To was entered: paste a new one, or correct the "
+					"date"
+				).format(valid_to),
 			)
 		elif days <= TOKEN_WARNING_DAYS:
 			alert(
@@ -133,17 +143,16 @@ def get_alerts(connection) -> list[dict]:
 
 	if live:
 		since = connection.last_successful_pull_on
-		if get_datetime(since or connection.creation) < now_datetime() - timedelta(hours=PULL_STALE_HOURS):
-			message = (
-				_("No pull from KSeF has succeeded since {0}").format(frappe.format(since, "Datetime"))
-				if since
-				else _("No pull from KSeF has succeeded yet")
-			)
+		if not since:
+			# Never stale before one is recorded: right after the field came, or the switch went on
+			alert("info", "pull_not_recorded", _("No successful pull from KSeF recorded yet"))
+		elif get_datetime(since) < now_datetime() - timedelta(hours=PULL_STALE_HOURS):
+			message = _("No pull from KSeF has succeeded since {0}").format(frappe.format(since, "Datetime"))
 			if connection.last_pull_message:
 				message += ". " + _("The last one: {0}").format(connection.last_pull_message)
 			alert("error", "pull_stale", message)
 
-	return sorted(alerts, key=lambda alert: alert["level"] != "error")
+	return sorted(alerts, key=lambda alert: RANKS[alert["level"]])
 
 
 def get_level(alerts: list[dict]) -> str | None:
