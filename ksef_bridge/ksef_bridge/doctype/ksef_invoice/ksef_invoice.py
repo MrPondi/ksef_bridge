@@ -165,7 +165,7 @@ def store_again(name: str) -> dict:
 	try:
 		error = store_set_aside_invoice(connection, doc)
 	except (BudgetSpent, KSeFError) as download_error:
-		frappe.throw(_("The XML couldn't be downloaded again: {0}").format(download_error))
+		frappe.throw(_("The XML couldn't be downloaded again: {0}").format(str(download_error)))
 	if error:
 		frappe.log_error(
 			title=_("The KSeF invoice {0} couldn't be stored again").format(name),
