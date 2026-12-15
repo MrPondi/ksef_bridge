@@ -408,7 +408,7 @@ def describe_left_out_line(line, supplier: str, unit_notes: dict) -> str:
 	what = _("Line {0}, {1}").format(line.line_no or line.idx, line.description or _("no description"))
 	if codes:
 		what += f" ({', '.join(codes)})"
-	quantity = " ".join(filter(None, [f"{flt(line.qty) or 1:g}", cstr(line.unit).strip()]))
+	quantity = " ".join(part for part in (f"{flt(line.qty) or 1:g}", cstr(line.unit).strip()) if part)
 	vat = _("VAT {0}").format(f"{line.vat_rate}%" if cstr(line.vat_rate).strip().isdigit() else line.vat_rate)
 	if flt(line.vat_amount):
 		vat += f" {flt(line.vat_amount):.2f}"
