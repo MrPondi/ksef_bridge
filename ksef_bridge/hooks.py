@@ -25,7 +25,8 @@ doc_events = {
 		"validate": "ksef_bridge.purchase_invoice.warn_of_a_shared_nip",
 		"on_update": "ksef_bridge.purchase_invoice.supplier_changed",
 	},
-	# What may let an invoice not copied (Not Copied) be submitted now: tried again
+	# What may let an invoice not copied (Not Copied, or Partly Copied and its draft deleted) be made now: tried
+	# again
 	"Item": {
 		"on_update": "ksef_bridge.purchase_invoice.item_changed",
 	},

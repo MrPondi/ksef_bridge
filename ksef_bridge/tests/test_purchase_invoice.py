@@ -105,6 +105,29 @@ class PurchaseInvoiceTestCase(IntegrationTestCase):
 		self.assertIsNone(invoice.purchase_invoice)
 		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
 
+	def assertPartlyCopied(self, invoice, *reasons):
+		"""
+		Made on its own as a draft of the lines that match an Item: the lines left out said on both documents
+		"""
+		invoice.reload()
+		self.assertEqual(invoice.status, "Partly Copied", invoice.status_reason)
+		self.assertTrue(
+			invoice.status_reason.startswith("Copied as a draft without the lines that match no Item"),
+			invoice.status_reason,
+		)
+		for reason in reasons:
+			self.assertIn(reason, invoice.status_reason)
+		draft = frappe.get_doc("Purchase Invoice", invoice.purchase_invoice)
+		self.assertEqual((draft.docstatus, draft.ksef_number), (0, invoice.name))
+		self.assertEqual(draft.remarks, invoice.status_reason)
+		self.assertTrue(
+			any(
+				"Copied as a draft without the lines" in comment and all(r in comment for r in reasons)
+				for comment in self.get_comments(draft.name)
+			)
+		)
+		return draft
+
 	def make_by_hand(self, invoice):
 		"""
 		A person makes the Purchase Invoice from the KSeF Invoice: a draft
@@ -730,8 +753,9 @@ def add_pack(item_code: str, factor: float = 10) -> None:
 
 class TestDrafts(PurchaseInvoiceTestCase):
 	"""
-	Drafts are a person's: none is left by anything the app does on its own, a draft made by hand is the only
-	copy, and nothing done to it writes to the KSeF Invoice
+	Drafts are a person's: none is left by anything the app does on its own (but a draft of the lines that
+	match, TestPartlyCopied), a draft made by hand is the only copy, and nothing done to it writes to the KSeF
+	Invoice
 	"""
 
 	def setUp(self):
@@ -1018,29 +1042,52 @@ class TestUnits(PurchaseInvoiceTestCase):
 		made = frappe.get_doc("Purchase Invoice", invoice.purchase_invoice)
 		self.assertEqual([(row.uom, row.conversion_factor) for row in made.items], [("Nos", 1)] * 3)
 
-	def test_a_unit_none_of_the_items_is_not_copied_until_a_person_does(self):
+	def test_a_unit_none_of_the_items_leaves_the_line_out_of_a_draft(self):
 		add_pack(self.item)
 		invoice = self.store_changed((LINE_1_UNIT, "<P_8A>beczka</P_8A>\n      <P_8B>2</P_8B>"))
-		self.assertNotMade(invoice, "Line 1: its unit “beczka” is none of", f"{PACK} of 10")
-		# Made by hand: in the Item's default unit, said, for the person to check
+		draft = self.assertPartlyCopied(
+			invoice,
+			"Line 1, Donica ceramiczna 30 cm, antracyt (seller's code DON-30-ANT, GTIN 5905363359473): 2 "
+			"beczka, net 91.80, VAT 23%; its unit “beczka” is none of",
+			f"{PACK} of 10",
+		)
+		self.assertEqual([row.item_code for row in draft.items], [ITEMS["ZIE-UNI-20L"], ITEMS["SEK-PRO-200"]])
+		# Made by hand once the draft is deleted: in the Item's default unit, said, for the person to check
+		frappe.delete_doc("Purchase Invoice", draft.name)
 		copy = self.make_by_hand(invoice)
 		self.assertEqual(copy.items[0].uom, "Nos")
 		self.assertIn("its unit “beczka”", invoice.status_reason)
 		self.assertIn("Copied in Nos: check its unit and quantity", invoice.status_reason)
 
-	def test_a_unit_the_item_has_once_given_is_tried_again(self):
+	def test_a_unit_the_item_has_once_given_is_tried_again_once_the_draft_is_deleted(self):
 		invoice = self.store_changed((LINE_1_UNIT, "<P_8A>op.</P_8A>\n      <P_8B>2</P_8B>"))
-		self.assertNotMade(invoice, "its unit “op.”")
-		self.enqueue.reset_mock()
-		add_pack(self.item)
-		self.assertTrue(
-			any(
+		draft = self.assertPartlyCopied(invoice, "its unit “op.”")
+
+		def queued():
+			return any(
 				call.args[0] == "ksef_bridge.purchase_invoice.try_again"
 				for call in self.enqueue.call_args_list
 			)
-		)
+
+		# While the draft stands, it is the copy: nothing is queued, nor made again
+		self.enqueue.reset_mock()
+		add_pack(self.item)
+		self.assertFalse(queued())
 		purchase_invoice.try_again()
-		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "Copied")
+		self.assertEqual(frappe.db.count("Purchase Invoice", {"ksef_number": invoice.name}), 1)
+		self.assertKSeFInvoiceUnchanged(invoice)
+
+		# Deleted, it is copied again: whole and submitted, as every line matches now
+		frappe.delete_doc("Purchase Invoice", draft.name)
+		self.enqueue.reset_mock()
+		item = frappe.get_doc("Item", self.item)
+		item.append("barcodes", {"barcode": "5905363359473", "barcode_type": "EAN"})
+		item.save()
+		self.assertTrue(queued())
+		purchase_invoice.try_again()
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.status_reason), ("Copied", None))
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", invoice.purchase_invoice, "docstatus"), 1)
 
 	def test_a_unit_that_could_be_several_is_not_copied(self):
 		add_pack(self.item, 10)
@@ -1050,7 +1097,7 @@ class TestUnits(PurchaseInvoiceTestCase):
 		item.append("uoms", {"uom": "_Test KSeF Pack 6", "conversion_factor": 6})
 		item.save()
 		invoice = self.store_changed((LINE_1_UNIT, "<P_8A>op.</P_8A>\n      <P_8B>2</P_8B>"))
-		self.assertNotMade(invoice, "its unit “op.” could be several")
+		self.assertPartlyCopied(invoice, "its unit “op.” could be several")
 
 	def test_a_line_without_a_unit(self):
 		# Its Item bought in one unit only: that one
@@ -1060,7 +1107,9 @@ class TestUnits(PurchaseInvoiceTestCase):
 	def test_a_line_without_a_unit_whose_item_has_several(self):
 		add_pack(self.item)
 		invoice = self.store_changed((LINE_1_UNIT, "<P_8B>2</P_8B>"))
-		self.assertNotMade(invoice, f"Line 1: it gives no unit, and {self.item} is bought in several")
+		self.assertPartlyCopied(
+			invoice, f"net 91.80, VAT 23%; it gives no unit, and {self.item} is bought in several"
+		)
 
 	def test_the_unit_of_the_lines_gtin(self):
 		add_pack(self.item)
@@ -1069,9 +1118,7 @@ class TestUnits(PurchaseInvoiceTestCase):
 		item.save()
 		# The GTIN is a pack's, the line says pieces: one of them is wrong
 		invoice = self.store()
-		self.assertNotMade(
-			invoice, "Line 1: its unit “szt.” isn't _Test KSeF Opakowanie, the unit of its GTIN"
-		)
+		self.assertPartlyCopied(invoice, "its unit “szt.” isn't _Test KSeF Opakowanie, the unit of its GTIN")
 
 	def test_the_unit_of_the_gtin_when_the_line_gives_none(self):
 		add_pack(self.item)
@@ -1085,7 +1132,9 @@ class TestUnits(PurchaseInvoiceTestCase):
 
 	def test_a_disabled_item_is_not_matched(self):
 		frappe.db.set_value("Item", self.item, "disabled", 1)
-		self.assertNotMade(self.store(), "Line 1 matches no Item")
+		self.assertPartlyCopied(
+			self.store(), "it matches no Item: give one the Supplier Part Number DON-30-ANT"
+		)
 
 
 class TestUnitPrices(PurchaseInvoiceTestCase):
@@ -1169,3 +1218,291 @@ class TestNewItems(PurchaseInvoiceTestCase):
 		self.assertEqual(len(self.queued()), 1)
 		self.make_item("_Test KSeF Barcoded", barcodes=[{"barcode": "5901234123457", "barcode_type": "EAN"}])
 		self.assertEqual(len(self.queued()), 2)
+
+
+# Lines of data/'s VAT invoice, as written, to change in a test
+LINE_2_UNIT = "<P_8A>szt.</P_8A>\n      <P_8B>5</P_8B>"
+LINE_3_UNIT = "<P_8A>szt.</P_8A>\n      <P_8B>1</P_8B>"
+LINE_2_NET = "<P_11>92.50</P_11>"
+LEFT_OUT_LINE_1 = (
+	"Line 1, Donica ceramiczna 30 cm, antracyt (seller's code DON-30-ANT, GTIN 5905363359473): 2 szt., net "
+	f"91.80, VAT 23%; it matches no Item: give one the Supplier Part Number DON-30-ANT for {SUPPLIER}, or the "
+	"barcode 5905363359473"
+)
+
+
+class TestPartlyCopied(PurchaseInvoiceTestCase):
+	"""
+	Made on its own, an invoice whose lines match no Item for certain (none, or not in their unit) is copied
+	into a draft of those that do (the owner's decision): the copy, for staff to add the others and submit
+	"""
+
+	def setUp(self):
+		super().setUp()
+		self.connection = make_connection(make_invoices=True)
+		# The Items of lines 2 and 3 have the seller's codes; line 1's has none
+		make_items(with_supplier_codes=False)
+		for code in ("ZIE-UNI-20L", "SEK-PRO-200"):
+			self.give_code(code)
+		make_bank_account()
+		self.enqueue.reset_mock()
+
+	def give_code(self, code):
+		item = frappe.get_doc("Item", ITEMS[code])
+		item.append("supplier_items", {"supplier": SUPPLIER, "supplier_part_no": code})
+		item.save()
+
+	def queued(self):
+		return [
+			call.kwargs.get("seller_nip")
+			for call in self.enqueue.call_args_list
+			if call.args and call.args[0] == "ksef_bridge.purchase_invoice.try_again"
+		]
+
+	def assertOneCopy(self, invoice, name=None, docstatus=0):
+		copies = frappe.get_all(
+			"Purchase Invoice",
+			filters={"ksef_number": invoice.name, "docstatus": ("<", 2)},
+			fields=["name", "docstatus"],
+		)
+		self.assertEqual(len(copies), 1, copies)
+		if name:
+			self.assertEqual(copies[0].name, name)
+		self.assertEqual(copies[0].docstatus, docstatus)
+		return copies[0].name
+
+	def test_the_lines_that_match_are_copied_into_a_draft(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice, LEFT_OUT_LINE_1)
+		self.assertNotIn("Line 2", invoice.status_reason)
+		self.assertIn("Its VAT is the invoice's in full", invoice.status_reason)
+		# Its lines, units, VAT and dates as a submitted copy's
+		self.assertEqual(
+			[(row.item_code, row.qty, row.uom, row.rate) for row in draft.items],
+			[(ITEMS["ZIE-UNI-20L"], 5, "Nos", 18.5), (ITEMS["SEK-PRO-200"], 1, "Nos", 64)],
+		)
+		self.assertEqual(
+			[(tax.charge_type, tax.account_head, tax.tax_amount) for tax in draft.taxes],
+			[
+				("Actual", self.connection.input_vat_account, 35.83),
+				("Actual", self.connection.input_vat_account, 7.4),
+			],
+		)
+		self.assertEqual(
+			(draft.net_total, draft.total_taxes_and_charges, draft.grand_total), (156.5, 43.23, 199.73)
+		)
+		self.assertEqual(
+			(draft.supplier, draft.bill_no, str(draft.bill_date), str(draft.due_date)),
+			(SUPPLIER, "FV/D40A2D/1", "2026-12-13", "2026-12-27"),
+		)
+		self.assertIsNone(invoice.bank_account_check)
+		self.white_list.assert_called_once()
+
+	def test_staff_add_the_lines_left_out_and_submit_it(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice)
+		draft.append("items", {"item_code": ITEMS["DON-30-ANT"], "qty": 2, "rate": 45.9})
+		draft.save()
+		with patch.object(frappe, "msgprint") as msgprint:
+			draft.submit()
+		self.assertFalse(any("Not as in KSeF" in str(call) for call in msgprint.call_args_list))
+		self.assertEqual((draft.net_total, draft.grand_total), (248.3, 291.53))
+		# The KSeF Invoice says what became of it when copied, as it was
+		self.assertKSeFInvoiceUnchanged(invoice)
+
+	def test_submitted_short_of_its_lines_it_is_warned(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice)
+		with patch.object(frappe, "msgprint") as msgprint:
+			draft.submit()
+		warnings = " ".join(str(call.args[0]) for call in msgprint.call_args_list)
+		self.assertIn("net total is 156.5, the KSeF invoice's 248.3", warnings)
+		self.assertIn("gross total is 199.73, the KSeF invoice's 291.53", warnings)
+		self.assertKSeFInvoiceUnchanged(invoice)
+
+	def test_no_line_matching_makes_no_draft(self):
+		# Line 1 has no Item, and lines 2 and 3 not in their unit: nothing to copy
+		invoice = self.store_changed(
+			(LINE_2_UNIT, "<P_8A>beczka</P_8A>\n      <P_8B>5</P_8B>"),
+			(LINE_3_UNIT, "<P_8A>beczka</P_8A>\n      <P_8B>1</P_8B>"),
+		)
+		self.assertNotMade(
+			invoice,
+			"Line 1 matches no Item: give one the Supplier Part Number DON-30-ANT",
+			"Line 2: its unit “beczka” is none of",
+			"Line 3: its unit “beczka” is none of",
+		)
+		# Tried again as any Not Copied: once line 1 has its Item, a draft of it is made
+		self.give_code("DON-30-ANT")
+		self.assertEqual(self.queued(), [None])
+		purchase_invoice.try_again()
+		draft = self.assertPartlyCopied(invoice, "Line 2, Ziemia", "Line 3, Sekator")
+		self.assertEqual([row.item_code for row in draft.items], [ITEMS["DON-30-ANT"]])
+
+	def test_a_bank_account_not_the_suppliers_makes_no_draft(self):
+		frappe.db.delete("Bank Account", {"party_type": "Supplier", "party": SUPPLIER})
+		invoice = self.store()
+		self.assertNotMade(invoice, "Line 1 matches no Item", "The Supplier has no bank account in ERPNext")
+
+	def test_totals_that_differ_for_another_reason_make_no_draft(self):
+		invoice = self.store_changed((LINE_2_NET, "<P_11>93.50</P_11>"))
+		self.assertNotMade(
+			invoice,
+			"Line 1 matches no Item",
+			"net total is 157.5, not the KSeF invoice's 248.3 less the lines left out, 156.5",
+		)
+
+	def test_a_price_of_more_decimals_makes_no_draft(self):
+		invoice = self.store_changed((LINE_3_PRICE, "<P_8B>3</P_8B>\n      <P_9A>21.3333</P_9A>"))
+		self.assertEqual(invoice.status, "Needs Review")
+		self.assertIn("more than 2 decimals", invoice.status_reason)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+	def test_a_correction_makes_no_draft(self):
+		invoice = self.store(CORRECTION)
+		self.assertEqual(invoice.status, "Needs Review")
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+	def test_nothing_makes_a_second_copy_while_the_draft_stands(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice)
+
+		# What would try it again queues nothing: the Item given its code, the Supplier's bank account saved
+		self.give_code("DON-30-ANT")
+		bank_account = frappe.get_doc("Bank Account", {"party_type": "Supplier", "party": SUPPLIER})
+		bank_account.save()
+		self.assertEqual(self.queued(), [])
+		# Nor does anything make one, run all the same: the daily tries, the connection's button, a pick-up
+		purchase_invoice.try_again()
+		purchase_invoice.try_again(SELLER_NIP)
+		purchase_invoice.make_waiting(self.connection.name)
+		purchase_invoice.make_each([invoice.name])
+		purchase_invoice.pick_up_seller(SELLER_NIP)
+		purchase_invoice.pick_up_waiting()
+		self.assertIsNone(purchase_invoice.try_make(frappe.get_doc("KSeF Invoice", invoice.name)))
+		self.assertOneCopy(invoice, draft.name)
+		self.assertKSeFInvoiceUnchanged(invoice)
+		# Nor a person, while it stands
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"cancel or delete it first",
+			ksef_invoice.make_purchase_invoice,
+			invoice.name,
+		)
+
+	def test_a_deleted_draft_is_copied_again_in_part_while_lines_still_match_no_item(self):
+		invoice = self.store()
+		first = self.assertPartlyCopied(invoice)
+		first.items[0].description = "Ziemia, changed"
+		first.save()
+		frappe.delete_doc("Purchase Invoice", first.name)
+		self.assertKSeFInvoiceUnchanged(invoice)
+
+		purchase_invoice.try_again()
+		again = self.assertPartlyCopied(invoice, LEFT_OUT_LINE_1)
+		self.assertOneCopy(invoice, again.name)
+
+	def test_a_deleted_draft_is_copied_whole_once_its_lines_match(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice)
+		frappe.delete_doc("Purchase Invoice", draft.name)
+		self.give_code("DON-30-ANT")
+		self.assertEqual(self.queued(), [None])
+		purchase_invoice.try_again()
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.status_reason), ("Copied", None))
+		self.assertOneCopy(invoice, invoice.purchase_invoice, docstatus=1)
+
+	def test_a_deleted_draft_is_copied_again_by_the_connections_button(self):
+		invoice = self.store()
+		frappe.delete_doc("Purchase Invoice", self.assertPartlyCopied(invoice).name)
+		purchase_invoice.make_waiting(self.connection.name)
+		self.assertOneCopy(invoice, self.assertPartlyCopied(invoice).name)
+
+	def test_a_deleted_draft_is_made_again_by_hand(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice)
+		frappe.delete_doc("Purchase Invoice", draft.name)
+		# The form offers Make Purchase Invoice Again
+		form = frappe.get_doc("KSeF Invoice", invoice.name)
+		form.run_method("onload")
+		self.assertIsNone(form.get_onload().get("purchase_invoice_docstatus"))
+		# Made by hand, a draft of every line, the one without an Item copied without one
+		copy = self.make_by_hand(invoice)
+		self.assertEqual(
+			[row.item_code for row in copy.items], [None, ITEMS["ZIE-UNI-20L"], ITEMS["SEK-PRO-200"]]
+		)
+		self.assertIn("Line 1 has no Item", invoice.status_reason)
+		self.assertOneCopy(invoice, copy.name)
+
+	def test_a_cancelled_copy_is_not_copied_again_on_its_own(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice)
+		draft.append("items", {"item_code": ITEMS["DON-30-ANT"], "qty": 2, "rate": 45.9})
+		draft.submit()
+		draft.cancel()
+		self.give_code("DON-30-ANT")
+		self.assertEqual(self.queued(), [])
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		self.assertFalse(
+			frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name, "docstatus": ("<", 2)})
+		)
+		self.assertKSeFInvoiceUnchanged(invoice)
+
+	def test_a_deleted_draft_whose_supplier_is_gone_waits_for_one(self):
+		invoice = self.store()
+		frappe.delete_doc("Purchase Invoice", self.assertPartlyCopied(invoice).name)
+		frappe.db.set_value("Supplier", SUPPLIER, "disabled", 1)
+		purchase_invoice.try_again()
+		invoice.reload()
+		self.assertEqual(invoice.status, "No Supplier")
+		self.assertIn(f"No Supplier has the NIP {SELLER_NIP}", invoice.status_reason)
+
+	def test_a_stale_listing_makes_no_second_draft(self):
+		self.connection.db_set("draft_purchase_invoices", 0)
+		invoice = self.store()
+		self.connection.db_set("draft_purchase_invoices", 1)
+		# Two workers listed it while it was New: the first makes the draft, the second finds it made
+		first, second = (
+			frappe.get_doc("KSeF Invoice", invoice.name),
+			frappe.get_doc("KSeF Invoice", invoice.name),
+		)
+		made = purchase_invoice.try_make(first)
+		self.assertTrue(made)
+		self.assertIsNone(purchase_invoice.try_make(second))
+		self.assertOneCopy(invoice, made)
+
+		# Its draft deleted, two workers list it again: one draft again
+		frappe.delete_doc("Purchase Invoice", made)
+		first, second = (
+			frappe.get_doc("KSeF Invoice", invoice.name),
+			frappe.get_doc("KSeF Invoice", invoice.name),
+		)
+		again = purchase_invoice.try_make(first)
+		self.assertTrue(again)
+		self.assertIsNone(purchase_invoice.try_make(second))
+		self.assertOneCopy(invoice, again)
+
+	def test_whether_the_draft_stands_is_read_with_a_lock(self):
+		invoice = self.store()
+		draft = self.assertPartlyCopied(invoice).name
+		get_value = frappe.db.get_value
+		calls = []
+
+		def record(*args, **kwargs):
+			calls.append((args, kwargs))
+			return get_value(*args, **kwargs)
+
+		for deleted in (False, True):
+			if deleted:
+				frappe.delete_doc("Purchase Invoice", draft)
+			calls.clear()
+			with patch.object(frappe.db, "get_value", side_effect=record):
+				purchase_invoice.try_make(frappe.get_doc("KSeF Invoice", invoice.name))
+			# The KSeF Invoice's row locked first, then its draft read as committed
+			self.assertEqual(calls[0][0][:2], ("KSeF Invoice", invoice.name))
+			self.assertTrue(calls[0][1].get("for_update"))
+			self.assertEqual(calls[1][0][:2], ("Purchase Invoice", draft))
+			self.assertTrue(calls[1][1].get("for_update"))
+		self.assertPartlyCopied(invoice)

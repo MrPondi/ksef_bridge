@@ -49,9 +49,15 @@ frappe.ui.form.on("KSeF Invoice", {
 			).addClass("btn-primary");
 		}
 		if (
-			["New", "No Supplier", "Not Copied", "Needs Review", "Copied", "Linked"].includes(
-				frm.doc.status
-			) &&
+			[
+				"New",
+				"No Supplier",
+				"Not Copied",
+				"Needs Review",
+				"Copied",
+				"Partly Copied",
+				"Linked",
+			].includes(frm.doc.status) &&
 			!standing
 		) {
 			frm.add_custom_button(

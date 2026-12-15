@@ -52,7 +52,7 @@ frappe.ui.form.on("KSeF Connection", {
 				() =>
 					frappe.confirm(
 						__(
-							"Make and submit the Purchase Invoices of the invoices still New, No Supplier or Not Copied that agree with KSeF? The others are left Not Copied, with why."
+							"Make and submit the Purchase Invoices of the invoices still New, No Supplier or Not Copied that agree with KSeF? One with lines that match no Item is made a draft of the others (Partly Copied); the rest are left Not Copied, with why."
 						),
 						() =>
 							frappe
