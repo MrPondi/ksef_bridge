@@ -174,9 +174,12 @@ class KSeFClient:
 		An invoice's XML, as KSeF holds it, and the SHA-256 KSeF gives of it (Base64), if any
 		"""
 		xml = self.call(lambda session: session.raw.invoices.download(ksef_number))
-		if not xml:
-			raise KSeFError(_("KSeF answered without the XML of {0}").format(ksef_number))
 		answer = self.transport.last_response
+		if not xml:
+			raise KSeFError(
+				_("KSeF answered without the XML of {0}").format(ksef_number),
+				answer.status_code if answer is not None else None,
+			)
 		return xml, answer.headers.get("x-ms-meta-hash") if answer is not None else None
 
 	def get_token_status(self, reference_number: str) -> dict | None:

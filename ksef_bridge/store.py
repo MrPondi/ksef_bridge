@@ -6,7 +6,9 @@ unchanged (a private File). Then the invoice becomes a Purchase Invoice when its
 An invoice that can't be read, or isn't what KSeF says it is, is stored all the same, as Needs Review, with
 the reason: never dropped. One whose storing fails all the same (a bug, a value the doctype can't hold) is
 set aside: kept as far as it can be, its KSeF number, what KSeF's list says of it and its XML, as Storing
-Failed, with the error, for the pull to carry on past it. Store Again, or the next pull, stores it in full.
+Failed, with the error, for the pull to carry on past it; so is one whose XML KSeF wouldn't give, without it.
+Store Again, or the next pull, stores it in full. The database failing for a moment (a deadlock, a lock
+waited for too long) is never the invoice's: it is raised, for the pull to stop and try the invoice again.
 """
 
 import hashlib
@@ -17,7 +19,7 @@ from frappe import _
 from frappe.utils import cstr, strip_html
 
 from ksef_bridge.invoice_xml import parse_invoice
-from ksef_bridge.utils import normalise_nip, parse_ksef_datetime, to_system_datetime
+from ksef_bridge.utils import TRANSIENT_ERRORS, normalise_nip, parse_ksef_datetime, to_system_datetime
 
 KSEF_INVOICE = "KSeF Invoice"
 STORING_FAILED = "Storing Failed"
@@ -78,7 +80,8 @@ def draft_stored_invoice(doc) -> None:
 	"""
 	Make a newly stored invoice's Purchase Invoice, when its seller is a Supplier. One that fails for a reason
 	nobody foresaw (try_make keeps those it foresaw) is rolled back alone and logged: the invoice stays
-	stored, Needs Review, for a person to make once the cause is fixed.
+	stored, Needs Review, for a person to make once the cause is fixed. The database failing for a moment is
+	raised: the pull stops, and stores the invoice again next time.
 	"""
 	from ksef_bridge.purchase_invoice import process_stored_invoice
 
@@ -86,6 +89,8 @@ def draft_stored_invoice(doc) -> None:
 	frappe.db.savepoint(savepoint)
 	try:
 		process_stored_invoice(doc)
+	except TRANSIENT_ERRORS:
+		raise
 	except Exception as error:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.clear_messages()
@@ -105,14 +110,21 @@ def draft_stored_invoice(doc) -> None:
 		)
 
 
-def set_aside(connection, meta: dict, xml: bytes, ksef_hash: str | None, error: Exception):
+def set_aside(
+	connection,
+	meta: dict,
+	xml: bytes | None,
+	ksef_hash: str | None,
+	error: Exception,
+	reason: str | None = None,
+):
 	"""
 	Keep what can be kept of an invoice that couldn't be stored: a KSeF Invoice of its KSeF number, Storing
-	Failed with the error, with what KSeF's list says of it when that can be saved, and its XML attached when
-	that can be. Raises only when not even its KSeF number can be saved: storing anything fails then, not this
-	invoice alone.
+	Failed with the error (or `reason`), with what KSeF's list says of it when that can be saved, and its XML
+	attached when there is one and it can be. Raises only when not even its KSeF number can be saved: storing
+	anything fails then, not this invoice alone.
 	"""
-	reason = set_aside_reason(error)
+	reason = reason or set_aside_reason(error)
 	summary = {
 		key: value
 		for key, value in fields_from_metadata(meta).items()
@@ -147,16 +159,22 @@ def set_aside(connection, meta: dict, xml: bytes, ksef_hash: str | None, error: 
 			)
 			doc.insert(ignore_permissions=True)
 			break
+		except TRANSIENT_ERRORS:
+			raise
 		except Exception:
 			frappe.db.rollback(save_point=savepoint)
 			frappe.clear_messages()
 			if not fields:
 				raise
 
+	if xml is None:
+		return doc
 	savepoint = "ksef_set_aside_xml"
 	frappe.db.savepoint(savepoint)
 	try:
 		attach_xml(doc, xml)
+	except TRANSIENT_ERRORS:
+		raise
 	except Exception as attach_error:
 		frappe.db.rollback(save_point=savepoint)
 		frappe.clear_messages()
@@ -289,6 +307,8 @@ def run_stored_hooks(doc) -> None:
 		frappe.db.savepoint(HOOK)
 		try:
 			frappe.get_attr(method)(doc)
+		except TRANSIENT_ERRORS:
+			raise
 		except Exception:
 			frappe.db.rollback(save_point=HOOK)
 			frappe.log_error(

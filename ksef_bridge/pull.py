@@ -14,10 +14,12 @@ of queries and downloads per environment and NIP in Redis, spaced apart, and sto
 next run to carry on from the last invoice stored. A run that fails stops there too, rolled back and logged.
 
 One invoice that can't be stored doesn't stop the pull: it is set aside (`store.set_aside`, a KSeF Invoice
-Storing Failed, with the error and its XML), logged, and the run goes on past it. Each run first tries again
-the invoices set aside before, from their XML, so they are stored in full once the cause is fixed; Store
-Again on the KSeF Invoice does it at once. What stops a run is KSeF's: unreachable, refusing the token, the
-budget spent; and a database that can't take the invoice for a moment, or at all.
+Storing Failed, with the error and its XML), logged, and the run goes on past it. So is one whose XML KSeF
+refuses DOWNLOAD_ATTEMPTS runs in a row, without it. Each run first tries again the invoices set aside
+before, from their XML (downloaded again if they have none), so they are stored in full once the cause is
+fixed; Store Again on the KSeF Invoice does it at once. What stops a run is what fails every invoice:
+KSeF unreachable, refusing the token, asking to wait, its gateway down, the budget spent, a download refused
+fewer times than that; and a database that can't take the invoice for a moment, or at all.
 """
 
 from dataclasses import dataclass
@@ -40,6 +42,7 @@ from ksef_bridge.store import (
 	store_invoice,
 )
 from ksef_bridge.utils import (
+	TRANSIENT_ERRORS,
 	from_system_datetime,
 	parse_ksef_datetime,
 	to_ksef_datetime,
@@ -50,8 +53,12 @@ CONNECTION = "KSeF Connection"
 WINDOW_DAYS = 90
 PAGE_SIZE = 250
 JOB_TIMEOUT = 1800
-# The database failing for a moment: the run stops, for the next to try the invoice again
-TRANSIENT_ERRORS = (frappe.QueryDeadlockError, frappe.QueryTimeoutError)
+# Runs in a row whose download of one invoice KSeF refused before it is set aside without its XML, and how long
+# the count is kept
+DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_FAILURES_KEPT = 7 * 24 * 3600
+# KSeF's answers that say nothing of the invoice: the token, the limits, a timeout, its gateway down
+EVERY_INVOICE_STATUSES = (401, 403, 408, 429, 502, 503, 504)
 
 
 @dataclass(frozen=True)
@@ -216,6 +223,17 @@ def store_set_aside_invoice(connection, doc, client: KSeFClient | None = None) -
 		return describe_error(error)
 
 
+def fails_every_invoice(error: KSeFError) -> bool:
+	"""
+	Whether a download's failure says nothing of the invoice: KSeF unreachable, the token, the limits
+	"""
+	return (
+		isinstance(error, KSeFAuthenticationError | KSeFRateLimited)
+		or error.status_code is None
+		or error.status_code in EVERY_INVOICE_STATUSES
+	)
+
+
 class Puller:
 	def __init__(self, connection, client: KSeFClient):
 		self.connection = connection
@@ -311,23 +329,61 @@ class Puller:
 		if ksef_number and not frappe.db.exists(KSEF_INVOICE, ksef_number):
 			self.count_download()
 			self.take("downloads")
-			xml, ksef_hash = self.client.get_invoice(ksef_number)
-			frappe.db.savepoint("ksef_store_invoice")
-			try:
-				store_invoice(self.connection, meta, xml, ksef_hash)
-				self.stored += 1
-			except TRANSIENT_ERRORS as error:
-				raise InvoiceNotStored(
-					_("The invoice {0} couldn't be stored: {1}").format(ksef_number, describe_error(error))
-				) from error
-			except Exception as error:
-				frappe.db.rollback(save_point="ksef_store_invoice")
-				frappe.clear_messages()
-				self.set_invoice_aside(meta, xml, ksef_hash, error)
+			if downloaded := self.download(meta):
+				self.store(meta, *downloaded)
 		if stored_at:
 			# Everything KSeF stored before it is in: a run again lists it again, and passes it over
 			self.checkpoint(stored_at)
 		commit()
+
+	def download(self, meta: dict) -> tuple[bytes, str | None] | None:
+		"""
+		An invoice's XML and KSeF's hash of it. When KSeF refuses that invoice alone DOWNLOAD_ATTEMPTS runs in a
+		row, it is set aside without its XML (None), for the run to go on; before that, and for what fails
+		every invoice, the run stops.
+		"""
+		ksef_number = meta.get("ksefNumber")
+		key = (
+			f"ksef_bridge:download-failures:{self.connection.environment}:{self.connection.nip}:{ksef_number}"
+		)
+		try:
+			downloaded = self.client.get_invoice(ksef_number)
+		except KSeFError as error:
+			if fails_every_invoice(error):
+				raise
+			failures = (frappe.cache.get_value(key) or 0) + 1
+			if failures < DOWNLOAD_ATTEMPTS:
+				frappe.cache.set_value(key, failures, expires_in_sec=DOWNLOAD_FAILURES_KEPT)
+				raise
+			self.set_invoice_aside(
+				meta,
+				None,
+				None,
+				error,
+				_(
+					"KSeF didn't give its XML, {0} runs in a row: {1}. Store Again, or the next pull, downloads "
+					"it again."
+				).format(failures, str(error)),
+			)
+			frappe.cache.delete_value(key)
+			return None
+		frappe.cache.delete_value(key)
+		return downloaded
+
+	def store(self, meta: dict, xml: bytes, ksef_hash: str | None) -> None:
+		ksef_number = meta.get("ksefNumber")
+		frappe.db.savepoint("ksef_store_invoice")
+		try:
+			store_invoice(self.connection, meta, xml, ksef_hash)
+			self.stored += 1
+		except TRANSIENT_ERRORS as error:
+			raise InvoiceNotStored(
+				_("The invoice {0} couldn't be stored: {1}").format(ksef_number, describe_error(error))
+			) from error
+		except Exception as error:
+			frappe.db.rollback(save_point="ksef_store_invoice")
+			frappe.clear_messages()
+			self.set_invoice_aside(meta, xml, ksef_hash, error)
 
 	def checkpoint(self, moment: datetime) -> None:
 		if self.synced_up_to and moment <= self.synced_up_to:
@@ -341,7 +397,14 @@ class Puller:
 			update_modified=False,
 		)
 
-	def set_invoice_aside(self, meta: dict, xml: bytes, ksef_hash: str | None, error: Exception) -> None:
+	def set_invoice_aside(
+		self,
+		meta: dict,
+		xml: bytes | None,
+		ksef_hash: str | None,
+		error: Exception,
+		reason: str | None = None,
+	) -> None:
 		"""
 		Log an invoice that couldn't be stored, and keep what can be kept of it, for the run to go on past it
 		"""
@@ -352,7 +415,7 @@ class Puller:
 			reference_name=self.connection.name,
 		)
 		try:
-			set_aside(self.connection, meta, xml, ksef_hash, error)
+			set_aside(self.connection, meta, xml, ksef_hash, error, reason)
 		except TRANSIENT_ERRORS:
 			raise
 		except Exception as aside_error:
