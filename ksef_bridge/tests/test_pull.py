@@ -15,12 +15,10 @@ from ksef_bridge.tests.fixtures import (
 	CORRECTION,
 	SELLER_NIP,
 	SPLIT_PAYMENT,
-	SUPPLIER,
 	VAT,
 	clear_stored_invoices,
 	make_company,
 	make_connection,
-	make_supplier,
 	read_metadata,
 	read_xml,
 )
@@ -124,8 +122,8 @@ class TestPull(PullTestCase):
 		self.assertEqual(filters["dateRange"]["from"], to_ksef_datetime(from_system_datetime("2026-12-13")))
 
 		invoice = frappe.get_doc("KSeF Invoice", self.vat["ksefNumber"])
-		self.assertEqual(invoice.status, "New")
-		self.assertIn("isn't ticked", invoice.status_reason)
+		# The connection makes no Purchase Invoices
+		self.assertEqual((invoice.status, invoice.status_reason), ("New", None))
 		self.assertEqual(invoice.company, self.connection.company)
 		self.assertEqual(invoice.invoice_number, "FV/D40A2D/1")
 		self.assertEqual(invoice.seller_name, "Testowa Hurtownia 7494126630 sp. z o.o.")
@@ -142,18 +140,8 @@ class TestPull(PullTestCase):
 		self.assertEqual(store.read_xml(invoice), read_xml(VAT))
 		self.assertEqual(frappe.get_doc("KSeF Invoice", self.split_payment["ksefNumber"]).split_payment, 1)
 
-		self.assertEqual(len(self.connection.suppliers), 1)
-		row = self.connection.suppliers[0]
-		self.assertEqual((row.seller_nip, row.import_invoices), (SELLER_NIP, 0))
-		self.assertEqual(row.seller_name, "Testowa Hurtownia 7494126630 sp. z o.o.")
 		self.assertEqual(self.connection.synced_up_to, self.synced_up_to(HWM))
 		self.assertEqual(self.connection.last_pull_message, message)
-
-	def test_a_seller_listed_gets_the_supplier_of_its_nip(self):
-		make_supplier()
-		self.client.pages = [page(self.vat)]
-		self.run_pull()
-		self.assertEqual(self.connection.suppliers[0].supplier, SUPPLIER)
 
 	def test_a_run_again_stores_and_downloads_nothing_new(self):
 		self.client.pages = [page(self.vat)]
@@ -162,7 +150,6 @@ class TestPull(PullTestCase):
 		message = self.run_pull()
 		self.assertIn("1 new invoices stored", message)
 		self.assertEqual(self.client.downloads, [self.vat["ksefNumber"], self.split_payment["ksefNumber"]])
-		self.assertEqual(len(self.connection.suppliers), 1)
 
 	def test_the_next_run_starts_where_the_last_ended(self):
 		self.client.pages = [page(self.vat)]
@@ -273,11 +260,9 @@ class TestPull(PullTestCase):
 		# From the XML it kept: not downloaded again
 		self.assertEqual(self.client.downloads, [self.vat["ksefNumber"]])
 		invoice = frappe.get_doc("KSeF Invoice", self.vat["ksefNumber"])
-		self.assertEqual(invoice.status, "New")
-		self.assertIn("isn't ticked", invoice.status_reason)
+		self.assertEqual((invoice.status, invoice.status_reason), ("New", None))
 		self.assertEqual(len(invoice.items), 3)
 		self.assertEqual(invoice.xml_hash, self.vat["invoiceHash"])
-		self.assertEqual(self.connection.suppliers[0].seller_nip, SELLER_NIP)
 		# Its XML is attached once only
 		self.assertEqual(frappe.db.count("File", files), files_before + 1)
 
@@ -405,8 +390,6 @@ class TestStore(PullTestCase):
 		self.assertEqual(invoice.status, "New")
 		self.assertEqual(invoice.seller_name, name)
 		self.assertEqual(invoice.invoice_number, number)
-		self.connection.reload()
-		self.assertEqual(self.connection.suppliers[0].seller_name, name)
 
 	def test_a_correction_of_many_invoices_is_stored(self):
 		# A year-end rebate corrects every invoice of the year: FA(3) allows 50,000
@@ -427,12 +410,12 @@ class TestStore(PullTestCase):
 		self.assertEqual(invoice.corrected_ksef_number.splitlines(), corrected)
 		self.assertEqual(len(invoice.corrected_invoice_number.splitlines()), 120)
 
-	def test_a_purchase_invoice_that_fails_to_draft_leaves_the_invoice_stored(self):
+	def test_a_purchase_invoice_that_fails_to_be_made_leaves_the_invoice_stored(self):
 		with patch.object(purchase_invoice, "process_stored_invoice", side_effect=ValueError("a bug")):
 			invoice = store.store_invoice(self.connection, read_metadata(VAT), read_xml(VAT))
 		invoice.reload()
 		self.assertEqual(invoice.status, "Needs Review")
-		self.assertIn("couldn't be drafted", invoice.status_reason)
+		self.assertIn("couldn't be made", invoice.status_reason)
 		self.assertEqual(len(invoice.items), 3)
 		self.assertTrue(invoice.xml_file)
 		self.log_error.assert_called_once()

@@ -26,9 +26,7 @@
   "purchase_section",
   "draft_purchase_invoices",
   "column_break_purchase",
-  "input_vat_account",
-  "suppliers_section",
-  "suppliers"
+  "input_vat_account"
  ],
  "fields": [
   {
@@ -152,10 +150,10 @@
   },
   {
    "default": "0",
-   "description": "Draft a Purchase Invoice of each invoice from a supplier ticked below. The accountant submits them.",
+   "description": "Copy each invoice whose seller's NIP is the Tax ID of one enabled Supplier into a Purchase Invoice, submitted: a copy, one way, which staff may change without touching the KSeF Invoice. One that can't be submitted as it is (a line without an Item, totals not the invoice's, a bank account not the Supplier's or off the VAT white list) is not made: its KSeF Invoice says why, and staff make it from there as a draft. An invoice of any other seller stays a KSeF Invoice only (No Supplier), until a Supplier has its NIP. Off, nothing is copied. Those pulled while it was off are copied with the button Make Purchase Invoices.",
    "fieldname": "draft_purchase_invoices",
    "fieldtype": "Check",
-   "label": "Draft Purchase Invoices"
+   "label": "Make Purchase Invoices"
   },
   {
    "fieldname": "column_break_purchase",
@@ -168,23 +166,11 @@
    "label": "Input VAT Account",
    "mandatory_depends_on": "eval:doc.draft_purchase_invoices",
    "options": "Account"
-  },
-  {
-   "description": "Every seller KSeF has an invoice of is listed here as the pull meets it. Only the invoices of the sellers ticked Import become Purchase Invoices; every invoice is kept as a KSeF Invoice either way.",
-   "fieldname": "suppliers_section",
-   "fieldtype": "Section Break",
-   "label": "Suppliers"
-  },
-  {
-   "fieldname": "suppliers",
-   "fieldtype": "Table",
-   "label": "Suppliers",
-   "options": "KSeF Connection Supplier"
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-13 12:00:00.000000",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "KSeF Bridge",
  "name": "KSeF Connection",

@@ -46,6 +46,27 @@ frappe.ui.form.on("KSeF Connection", {
 					.then(({ message }) => frappe.show_alert({ message, indicator: "blue" }))
 			);
 		}
+		if (frm.doc.draft_purchase_invoices) {
+			frm.add_custom_button(
+				__("Make Purchase Invoices"),
+				() =>
+					frappe.confirm(
+						__(
+							"Make and submit the Purchase Invoices of the invoices still New, No Supplier or Not Copied that agree with KSeF? The others are left Not Copied, with why."
+						),
+						() =>
+							frappe
+								.call({
+									method: "ksef_bridge.ksef_bridge.doctype.ksef_connection.ksef_connection.make_purchase_invoices",
+									args: { connection: frm.doc.name },
+								})
+								.then(({ message }) =>
+									frappe.show_alert({ message, indicator: "blue" })
+								)
+					),
+				__("Actions")
+			);
+		}
 		frm.add_custom_button(__("KSeF Invoices"), () =>
 			frappe.set_route("List", "KSeF Invoice", { ksef_connection: frm.doc.name })
 		);

@@ -53,9 +53,18 @@ class TestKSeFConnection(IntegrationTestCase):
 		self.connection.ksef_token = make_token(SELLER_NIP)
 		self.assertRaisesRegex(frappe.ValidationError, "must be the Company's", self.connection.save)
 
-	def test_importing_a_seller_needs_its_supplier(self):
-		self.connection.append("suppliers", {"seller_nip": SELLER_NIP, "import_invoices": 1})
-		self.assertRaisesRegex(frappe.ValidationError, "pick the Supplier", self.connection.save)
+	def test_make_purchase_invoices_queues_those_waiting_once_making_is_on(self):
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"Tick Make Purchase Invoices first",
+			ksef_connection.make_purchase_invoices,
+			self.connection.name,
+		)
+		self.connection.db_set("draft_purchase_invoices", 1)
+		with patch.object(frappe, "enqueue") as enqueue:
+			ksef_connection.make_purchase_invoices(self.connection.name)
+		self.assertEqual(enqueue.call_args.args[0], "ksef_bridge.purchase_invoice.make_waiting")
+		self.assertEqual(enqueue.call_args.kwargs["connection"], self.connection.name)
 
 	def test_test_connection_says_how_long_the_token_lasts(self):
 		client = MagicMock()

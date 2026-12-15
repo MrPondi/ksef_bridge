@@ -83,7 +83,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "New\nPurchase Invoice Drafted\nLinked\nIgnored\nNeeds Review\nStoring Failed",
+   "options": "New\nNo Supplier\nCopied\nNot Copied\nLinked\nIgnored\nNeeds Review\nStoring Failed",
    "read_only": 1
   },
   {

@@ -1,6 +1,7 @@
 """
 What the tests work on, made inside the test's transaction, which IntegrationTestCase rolls back: a company
-of their own with its chart of accounts, its KSeF Connection, a Supplier and Items, and invoices as KSeF's
+of their own with its chart of accounts, its KSeF Connection, a Supplier of the seller's NIP with its bank
+account, and Items, and invoices as KSeF's
 TEST environment really gave them (`data/`: sent there from the random NIP 7494126630 to the random NIP
 9068434580, and pulled back, in December 2026; the app no longer reaches TEST). Nothing is committed. It needs a site whose setup wizard is done, as
 the dev site's is and CI's (`setup_site` below).
@@ -19,6 +20,8 @@ ABBR = "_TKB"
 BUYER_NIP = "9068434580"
 SELLER_NIP = "7494126630"
 SUPPLIER = "_Test KSeF Seller"
+# The account the invoices in data/ ask to be paid to
+SELLER_ACCOUNT = "34141506133293878941564600"
 DATA = os.path.join(os.path.dirname(__file__), "data")
 # What the invoices in data/ are
 VAT = "vat"
@@ -129,6 +132,30 @@ def make_supplier() -> str:
 	return SUPPLIER
 
 
+def make_bank_account(supplier: str = SUPPLIER, account: str = SELLER_ACCOUNT) -> str:
+	"""
+	The Supplier's bank account, as the invoices in data/ give it
+	"""
+	if not frappe.db.exists("Bank", "_Test KSeF Bank"):
+		frappe.get_doc({"doctype": "Bank", "bank_name": "_Test KSeF Bank"}).insert()
+	if name := frappe.db.get_value("Bank Account", {"party_type": "Supplier", "party": supplier}):
+		return name
+	return (
+		frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": f"{supplier} {account[-4:]}",
+				"bank": "_Test KSeF Bank",
+				"party_type": "Supplier",
+				"party": supplier,
+				"bank_account_no": account,
+			}
+		)
+		.insert()
+		.name
+	)
+
+
 def make_items(with_supplier_codes: bool = True) -> dict:
 	"""
 	The Items of the invoices' lines: found by the seller's code, unless told otherwise
@@ -157,16 +184,14 @@ def get_leaf(doctype: str) -> str:
 	return frappe.get_all(doctype, filters={"is_group": 0}, order_by="lft", pluck="name", limit=1)[0]
 
 
-def make_connection(import_seller: bool = False, draft: bool = False, **values):
+def make_connection(make_invoices: bool = False, **values):
 	"""
-	The company's KSeF Connection on DEMO, enabled, with a token for the buyer's NIP
+	The company's KSeF Connection on DEMO, enabled, with a token for the buyer's NIP; making Purchase
+	Invoices when told
 	"""
 	make_company()
 	if frappe.db.exists("KSeF Connection", COMPANY):
 		frappe.delete_doc("KSeF Connection", COMPANY, force=True)
-	suppliers = []
-	if import_seller:
-		suppliers.append({"seller_nip": SELLER_NIP, "supplier": make_supplier(), "import_invoices": 1})
 	doc = frappe.get_doc(
 		{
 			"doctype": "KSeF Connection",
@@ -176,9 +201,8 @@ def make_connection(import_seller: bool = False, draft: bool = False, **values):
 			"nip": BUYER_NIP,
 			"ksef_token": make_token(),
 			"sync_from": "2026-12-01",
-			"draft_purchase_invoices": 1 if draft else 0,
-			"input_vat_account": make_input_vat_account() if draft else None,
-			"suppliers": suppliers,
+			"draft_purchase_invoices": 1 if make_invoices else 0,
+			"input_vat_account": make_input_vat_account() if make_invoices else None,
 			**values,
 		}
 	)

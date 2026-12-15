@@ -3,8 +3,11 @@
 
 """
 An invoice KSeF holds with the company as the buyer, named by its KSeF number: what it says, its lines, VAT by
-rate and extra data, and its XML attached unchanged. Only the pull makes them. One the pull couldn't store
-is Storing Failed: Store Again stores it in full, once the cause is fixed.
+rate and extra data, and its XML attached unchanged. Only the pull makes them, and nobody edits them: they are
+what KSeF holds. One the pull couldn't store is Storing Failed: Store Again stores it in full, once the cause
+is fixed. One whose seller is no one Supplier is No Supplier, and is copied into no Purchase Invoice until a
+Supplier has its NIP. Its Purchase Invoice is a copy, one way: nothing done to the copy changes it, and staff
+make the copy again from here once it is cancelled or deleted.
 """
 
 import frappe
@@ -12,7 +15,13 @@ from frappe import _
 from frappe.model.document import Document
 
 from ksef_bridge.client import KSeFError
-from ksef_bridge.purchase_invoice import try_draft
+from ksef_bridge.purchase_invoice import (
+	NEEDS_REVIEW,
+	NO_SUPPLIER,
+	NOT_COPIED,
+	get_current_purchase_invoice,
+	try_make,
+)
 from ksef_bridge.store import STORING_FAILED, apply_xml, read_xml
 
 
@@ -68,7 +77,14 @@ class KSeFInvoice(Document):
 		seller_nip: DF.Data | None
 		split_payment: DF.Check
 		status: DF.Literal[
-			"New", "Purchase Invoice Drafted", "Linked", "Ignored", "Needs Review", "Storing Failed"
+			"New",
+			"No Supplier",
+			"Copied",
+			"Not Copied",
+			"Linked",
+			"Ignored",
+			"Needs Review",
+			"Storing Failed",
 		]
 		status_reason: DF.SmallText | None
 		taxes: DF.Table[KSeFInvoiceTax]
@@ -77,25 +93,32 @@ class KSeFInvoice(Document):
 		xml_hash: DF.Data | None
 	# end: auto-generated types
 
+	def onload(self):
+		if self.purchase_invoice:
+			self.set_onload(
+				"purchase_invoice_docstatus",
+				frappe.db.get_value("Purchase Invoice", self.purchase_invoice, "docstatus"),
+			)
+
 	def validate(self):
-		if self.is_new():
-			return
-		before = self.get_doc_before_save()
-		if before and before.status in ("Purchase Invoice Drafted", "Linked"):
-			picked_before = {row.name: row.item for row in before.items}
-			if any(picked_before.get(row.name) != row.item for row in self.items):
-				frappe.throw(_("The Purchase Invoice is drafted: change its lines there"))
+		# Only the app changes a KSeF Invoice (storing it, Parse Again), never a person: it is what KSeF holds
+		if not self.is_new() and not self.flags.ignore_permissions:
+			frappe.throw(_("A KSeF Invoice is what KSeF holds: change its Purchase Invoice instead"))
 
 
 @frappe.whitelist(methods=["POST"])
-def draft_purchase_invoice(name: str) -> dict:
+def make_purchase_invoice(name: str) -> dict:
 	"""
-	Draft (or link) the Purchase Invoice of a KSeF Invoice, now
+	Copy a KSeF Invoice into its Purchase Invoice now, as a draft for the person to finish and submit: one the
+	app didn't make on its own (Not Copied or Needs Review, with why), or again, once its copy is cancelled or
+	deleted
 	"""
 	doc = frappe.get_doc("KSeF Invoice", name)
 	doc.check_permission("write")
 	frappe.has_permission("Purchase Invoice", "create", throw=True)
-	purchase_invoice = try_draft(doc)
+	if current := get_current_purchase_invoice(doc):
+		frappe.throw(_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(name, current))
+	purchase_invoice = try_make(doc, by_hand=True)
 	doc.reload()
 	return {"purchase_invoice": purchase_invoice, "status": doc.status, "reason": doc.status_reason}
 
@@ -107,8 +130,8 @@ def ignore(name: str, reason: str) -> None:
 	"""
 	doc = frappe.get_doc("KSeF Invoice", name)
 	doc.check_permission("write")
-	if doc.purchase_invoice:
-		frappe.throw(_("{0} has the Purchase Invoice {1}").format(name, doc.purchase_invoice))
+	if current := get_current_purchase_invoice(doc):
+		frappe.throw(_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(name, current))
 	if doc.status == STORING_FAILED:
 		frappe.throw(_("{0} isn't stored in full: Store Again first").format(name))
 	if not (reason or "").strip():
@@ -136,16 +159,19 @@ def parse_again(name: str) -> None:
 	"""
 	doc = frappe.get_doc("KSeF Invoice", name)
 	doc.check_permission("write")
-	if doc.purchase_invoice:
-		frappe.throw(_("{0} has the Purchase Invoice {1}").format(name, doc.purchase_invoice))
+	if current := get_current_purchase_invoice(doc):
+		frappe.throw(_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(name, current))
 	if doc.status == STORING_FAILED:
 		frappe.throw(_("{0} isn't stored in full: Store Again instead").format(name))
 	company_nip = frappe.db.get_value("KSeF Connection", doc.ksef_connection, "nip")
 	reasons = apply_xml(doc, read_xml(doc), company_nip)
-	if doc.status in ("New", "Needs Review"):
-		doc.status = "Needs Review" if reasons else "New"
-		doc.status_reason = "\n".join(reasons) or None
+	if reasons and doc.status in ("New", NO_SUPPLIER, NOT_COPIED, NEEDS_REVIEW):
+		doc.status, doc.status_reason = NEEDS_REVIEW, "\n".join(reasons)
+	elif doc.status == NEEDS_REVIEW:
+		doc.status, doc.status_reason = "New", None
 	doc.flags.ignore_permissions = True
+	# Its copy may be deleted since: the link stays, as written when copying
+	doc.flags.ignore_links = True
 	doc.save()
 
 
