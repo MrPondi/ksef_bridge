@@ -41,7 +41,7 @@ Pre-commit is configured to use the following tools for checking and formatting 
 
 This app can use GitHub Actions for CI. The following workflows are configured:
 
-They call the shared workflows of [woocommerce_conduit](https://github.com/MrPondi/woocommerce_conduit/tree/develop/.github/workflows), on the Frappe and ERPNext versions its `versions.yml` pins:
+They call the shared workflows of [woocommerce_conduit](https://github.com/MrPondi/woocommerce_conduit/tree/version-16/.github/workflows), on the Frappe and ERPNext versions its `versions.yml` pins:
 
 - CI: Installs this app on a fresh bench and runs its tests on every push to `version-16` and every pull request.
 - Linters: Runs the pre-commit hooks and [Frappe Semgrep Rules](https://github.com/frappe/semgrep-rules) on every pull request, and [pip-audit](https://pypi.org/project/pip-audit/).
