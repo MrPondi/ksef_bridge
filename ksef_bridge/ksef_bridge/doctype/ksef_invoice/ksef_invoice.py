@@ -6,9 +6,11 @@ An invoice KSeF holds with the company as the buyer, named by its KSeF number: w
 rate and extra data, and its XML attached unchanged. Only the pull makes them, and nobody edits them: they are
 what KSeF holds. One the pull couldn't store is Storing Failed: Store Again stores it in full, once the cause
 is fixed. One whose seller is no one Supplier is No Supplier, and is copied into no Purchase Invoice until a
-Supplier has its NIP. Its Purchase Invoice is a copy, one way: nothing done to the copy changes it but its
-status (Copied once the copy is submitted, Needs Review once it is cancelled); staff re-check a draft copy here
-(Re-check), and make the copy again from here once it is cancelled or deleted.
+Supplier has its NIP; one whose Supplier has a Purchase Invoice of its number made by hand is Needs Review,
+for a person to link it here (Link Purchase Invoice) or ignore it. Its Purchase Invoice is a copy, one way:
+nothing done to the copy changes it but its status (Copied once the copy is submitted, Needs Review once it
+is cancelled); staff re-check a draft copy here (Re-check), and make the copy again from here once it is
+cancelled or deleted.
 """
 
 import frappe
@@ -23,6 +25,8 @@ from ksef_bridge.purchase_invoice import (
 	PARTLY_COPIED,
 	RECHECKED,
 	get_current_purchase_invoice,
+	get_purchase_invoice_to_link,
+	link_by_hand,
 	may_submit,
 	recheck_draft,
 	try_make,
@@ -100,6 +104,7 @@ class KSeFInvoice(Document):
 	# end: auto-generated types
 
 	def onload(self):
+		docstatus = None
 		if self.purchase_invoice:
 			docstatus = frappe.db.get_value("Purchase Invoice", self.purchase_invoice, "docstatus")
 			self.set_onload("purchase_invoice_docstatus", docstatus)
@@ -108,6 +113,9 @@ class KSeFInvoice(Document):
 				"can_recheck",
 				docstatus == 0 and self.status in RECHECKED and may_submit(self.purchase_invoice),
 			)
+		if self.status == NEEDS_REVIEW and docstatus not in (0, 1):
+			# A Purchase Invoice made by hand of its number, which kept it from being copied: offered to Link
+			self.set_onload("purchase_invoice_to_link", get_purchase_invoice_to_link(self))
 
 	def validate(self):
 		# Only the app changes a KSeF Invoice (storing it, Parse Again), never a person: it is what KSeF holds
@@ -130,6 +138,18 @@ def make_purchase_invoice(name: str) -> dict:
 	purchase_invoice = try_make(doc, by_hand=True)
 	doc.reload()
 	return {"purchase_invoice": purchase_invoice, "status": doc.status, "reason": doc.status_reason}
+
+
+@frappe.whitelist(methods=["POST"])
+def link_purchase_invoice(name: str, purchase_invoice: str) -> dict:
+	"""
+	Link a KSeF Invoice to a Purchase Invoice entered by hand for it, by a person (the app links one only to a
+	copy it made): the Purchase Invoice is given its KSeF number, and what differs from KSeF, and the bank
+	account's check, are the KSeF Invoice's reason and a comment on the Purchase Invoice
+	"""
+	doc = frappe.get_doc("KSeF Invoice", name)
+	doc.check_permission("write")
+	return link_by_hand(doc, purchase_invoice)
 
 
 @frappe.whitelist(methods=["POST"])

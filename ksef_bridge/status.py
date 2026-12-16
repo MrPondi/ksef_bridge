@@ -173,7 +173,7 @@ def get_draft_purchase_invoices(company: str | None = None) -> dict:
 	"""
 	The KSeF Invoices (of one Company, if given) whose Purchase Invoice is still a draft, so unfinished: one
 	that carries the KSeF number, docstatus 0, whoever made it (the app's draft short of lines, Partly Copied;
-	one made by hand from the KSeF Invoice; a Purchase Invoice staff made before the pull, Linked; an
+	one made by hand from the KSeF Invoice; a Purchase Invoice staff made by hand and linked, Linked; an
 	amendment of a cancelled copy), the oldest first (by posting date, when KSeF received it). Only the
 	drafts the user may read, as the Purchase Invoice list shows them (roles and User Permissions, by
 	Company, Supplier or any other); the KSeF Invoice's status, number, date and total only where the user may

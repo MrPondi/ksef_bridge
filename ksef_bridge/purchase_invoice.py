@@ -29,9 +29,11 @@ re-checked or submitted). Staff make it again from the KSeF Invoice once its cop
   draft (`recheck_draft`): updated in place, submitted as it is when staff completed it, else its lines copied
   again with the data as it is now, submitted once every line matches, else saved with why.
 - **One registry, the KSeF number:** a Purchase Invoice carries it, and only one that isn't cancelled may. One
-  that carries it, a draft included, is the copy: no other is made. A Purchase Invoice made by hand, of the
-  Supplier and with the invoice's number as its `bill_no` (case, spaces and separators aside), is linked
-  instead of copied again.
+  that carries it, a draft included, is the copy: no other is made. A Purchase Invoice staff made by hand, of
+  the Supplier and with the invoice's number as its `bill_no` (case, spaces and separators aside), keeps any
+  copy from being made, lest the invoice be booked twice, and isn't linked on its own (the owner's rule: the
+  app links a KSeF Invoice only to a copy it made): the KSeF Invoice is Needs Review, naming it, and a person
+  links it (`link_by_hand`), told what differs from KSeF, or ignores it.
 - **One at a time:** the KSeF Invoice's row is locked while its copy is made, and its status and copy read
   again once locked, so two workers (the daily try, an Item's, a Supplier's) never make two.
 - **Lines:** each line's Item is found by the seller's code (the Item's Supplier part number for that
@@ -248,9 +250,10 @@ def get_current_purchase_invoice(doc) -> str | None:
 
 def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 	"""
-	The name of the Purchase Invoice of a KSeF Invoice: the copy it has, one made by hand (or an amendment)
-	and linked, or a new copy: submitted, made on its own, or a draft, `by_hand`. None when the seller is no
-	one Supplier. DraftError when it can't be made, or, on its own, submitted.
+	The name of the Purchase Invoice of a KSeF Invoice: the copy it has, one that carries its KSeF number (an
+	amendment of its copy) and linked, or a new copy: submitted, made on its own, or a draft, `by_hand`. None
+	when the seller is no one Supplier. DraftError when it can't be made, or, on its own, submitted, or when
+	the Supplier has a Purchase Invoice of its number made by hand, which a person links.
 	"""
 	if current := get_current_purchase_invoice(doc):
 		return current
@@ -270,9 +273,8 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 		return None
 	supplier = suppliers[0]
 
-	if existing := find_purchase_invoice(doc, supplier):
-		link_purchase_invoice(doc, existing)
-		return existing
+	# Booked by hand already, maybe: nothing is made, lest it be booked twice, and nothing linked (a person's)
+	check_booked_by_hand(doc, supplier)
 
 	connection = frappe.get_doc(CONNECTION, doc.ksef_connection)
 	check_copyable(doc, connection)
@@ -371,7 +373,7 @@ def describe_priced_gross(lines: list) -> str:
 	return _(
 		"The invoice is priced gross ({0}, P_11A, and no net value, P_11), and invoices priced gross aren't copied "
 		"for now, as a Purchase Invoice's rates are net: make the Purchase Invoice by hand, from the invoice's "
-		"net and VAT by rate, with its number as the Supplier Invoice No, and Make Purchase Invoice links it"
+		"net and VAT by rate, with its number as the Supplier Invoice No, and link it here (Link Purchase Invoice)"
 	).format(which)
 
 
@@ -1214,14 +1216,14 @@ def normalise_bill_no(value) -> str:
 	return "/".join(re.findall(r"[^\W\d_]+|\d+", cstr(value).casefold()))
 
 
-def find_purchase_invoice(doc, supplier: str) -> str | None:
+def find_purchase_invoices_by_number(doc, supplier: str) -> list:
 	"""
-	The Supplier's Purchase Invoice that isn't cancelled and has the invoice's number as its bill_no, case,
-	spaces and separators aside: made by hand, before the KSeF invoice was pulled
+	The Supplier's Purchase Invoices that aren't cancelled and have the invoice's number as their bill_no, case,
+	spaces and separators aside: made by hand, before the KSeF invoice was pulled, or another KSeF invoice's
 	"""
 	number = normalise_bill_no(doc.invoice_number)
 	if not number:
-		return None
+		return []
 	filters = {
 		"company": doc.company,
 		"supplier": supplier,
@@ -1231,21 +1233,32 @@ def find_purchase_invoice(doc, supplier: str) -> str | None:
 	# Only those that have the number's longest run of digits are read
 	if digits := max(re.findall(r"\d+", number), key=len, default=None):
 		filters["bill_no"] = ("like", f"%{digits}%")
-	found = [
+	return [
 		invoice
 		for invoice in frappe.get_all(
 			"Purchase Invoice", filters=filters, fields=["name", "bill_no", "ksef_number"], order_by="name"
 		)
 		if normalise_bill_no(invoice.bill_no) == number
 	]
+
+
+def check_booked_by_hand(doc, supplier: str) -> None:
+	"""
+	DraftError when the Supplier has a Purchase Invoice of the invoice's number that isn't cancelled: one staff
+	made by hand may be this invoice, booked already, so no copy is made (it would be booked twice), and it isn't
+	linked on its own (the owner's rule: the app links a KSeF Invoice only to a copy it made). A person links it
+	from the KSeF Invoice (`link_by_hand`), or ignores this one.
+	"""
+	found = find_purchase_invoices_by_number(doc, supplier)
 	if len(found) > 1:
 		raise DraftError(
-			_("The Purchase Invoices {0} all have the bill number {1}").format(
-				", ".join(invoice.name for invoice in found), doc.invoice_number
-			)
+			_(
+				"The Purchase Invoices {0} all have the bill number {1}: none is made, lest the invoice be booked "
+				"twice. Link the one that is this invoice here (Link Purchase Invoice), or ignore this one."
+			).format(", ".join(invoice.name for invoice in found), doc.invoice_number)
 		)
 	if not found:
-		return None
+		return
 	if found[0].ksef_number:
 		# Another KSeF invoice's: the seller sent two of one number
 		raise DraftError(
@@ -1253,20 +1266,135 @@ def find_purchase_invoice(doc, supplier: str) -> str | None:
 				found[0].name, found[0].bill_no, found[0].ksef_number
 			)
 		)
-	return found[0].name
+	raise DraftError(describe_booked_by_hand(found[0].name, supplier, found[0].bill_no))
+
+
+def describe_booked_by_hand(name: str, supplier: str, bill_no: str) -> str:
+	return _(
+		"The Purchase Invoice {0} of {1}, made by hand, has the bill number {2}: it may be this invoice, booked "
+		"already, so none is made, lest it be booked twice. If it is, link it here (Link Purchase Invoice), which "
+		"says how it differs from KSeF; if it isn't, correct its bill number and make this one, or ignore this one."
+	).format(name, supplier, bill_no)
+
+
+def get_purchase_invoice_to_link(doc) -> str | None:
+	"""
+	The one Purchase Invoice made by hand that keeps a KSeF Invoice from being copied, if there is one: the
+	Supplier's of its number, carrying no KSeF number; what Link Purchase Invoice offers first
+	"""
+	suppliers = find_suppliers_by_nip(doc.seller_nip)
+	if len(suppliers) != 1:
+		return None
+	found = [
+		invoice.name
+		for invoice in find_purchase_invoices_by_number(doc, suppliers[0])
+		if not invoice.ksef_number
+	]
+	return found[0] if len(found) == 1 else None
 
 
 def link_purchase_invoice(doc, name: str) -> None:
 	"""
-	Give a Purchase Invoice made by hand its KSeF number, and link the KSeF Invoice to it
+	Link a KSeF Invoice to a Purchase Invoice that carries its KSeF number but isn't the copy it links to: an
+	amendment of its copy (Frappe copies the KSeF number when amending)
 	"""
-	if frappe.db.get_value("Purchase Invoice", name, "ksef_number") != doc.name:
+	doc.db_set({"purchase_invoice": name, "status": LINKED, "status_reason": None})
+
+
+def link_by_hand(doc, name: str) -> dict:
+	"""
+	Link a KSeF Invoice to a Purchase Invoice a person made by hand, by their hand (the owner's rule: the app
+	links one only to a copy it made): the Purchase Invoice is given the KSeF number, and is otherwise left as it
+	is. What differs from KSeF (the totals, the Supplier, the bill number, the currency) and what is amiss with
+	the bank account are the KSeF Invoice's reason and a comment on the Purchase Invoice. Refused while the KSeF
+	Invoice has a copy, and for a Purchase Invoice cancelled, of another company, or of another KSeF number.
+	"""
+	purchase_invoice = frappe.get_doc("Purchase Invoice", name)
+	purchase_invoice.check_permission("read")
+	frappe.has_permission("Purchase Invoice", "write", throw=True)
+	environment = frappe.db.get_value(CONNECTION, doc.ksef_connection, "environment")
+	if not may_make_purchase_invoices(environment):
+		frappe.throw(describe_not_prod(environment))
+	# Asked before the locks, as a copy asks before its insert
+	bank_account_check = check_bank_account(doc, purchase_invoice.supplier)
+
+	now = frappe.db.get_value(
+		KSEF_INVOICE,
+		doc.name,
+		["status", "status_reason", "purchase_invoice", "bank_account_check"],
+		as_dict=True,
+		for_update=True,
+	)
+	doc.update(now)
+	if doc.status in (IGNORED, STORING_FAILED):
+		frappe.throw(_("{0} is {1}: it isn't linked").format(doc.name, _(doc.status)))
+	if current := get_current_purchase_invoice(doc):
+		frappe.throw(
+			_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(doc.name, current)
+		)
+	linked = frappe.db.get_value(
+		"Purchase Invoice", name, ["docstatus", "company", "ksef_number"], as_dict=True, for_update=True
+	)
+	if linked.docstatus == 2:
+		frappe.throw(_("The Purchase Invoice {0} is cancelled").format(name))
+	if linked.company != doc.company:
+		frappe.throw(_("The Purchase Invoice {0} isn't {1}'s").format(name, doc.company))
+	if linked.ksef_number and linked.ksef_number != doc.name:
+		frappe.throw(
+			_("The Purchase Invoice {0} books the KSeF invoice {1}").format(name, linked.ksef_number)
+		)
+	if other := frappe.db.get_value(
+		"Purchase Invoice",
+		{"ksef_number": doc.name, "docstatus": ("<", 2), "name": ("!=", name)},
+		for_update=True,
+	):
+		frappe.throw(_("The Purchase Invoice {0} already has the KSeF number {1}").format(other, doc.name))
+
+	notes = describe_differences(doc, purchase_invoice)
+	if bank_account_check:
+		notes.append(bank_account_check)
+	if notes:
+		reason = "\n".join([_("Linked by hand to {0}, which isn't as in KSeF:").format(name), *notes])
+	else:
+		reason = _("Linked by hand to {0}: its totals are the KSeF invoice's").format(name)
+	if linked.ksef_number != doc.name:
 		# Written past the lock a submitted invoice has: it books nothing
 		frappe.db.set_value("Purchase Invoice", name, "ksef_number", doc.name, update_modified=False)
-		frappe.get_doc("Purchase Invoice", name).add_comment(
-			"Comment", _("Linked to the KSeF invoice {0}").format(doc.name)
+	purchase_invoice.add_comment("Comment", reason)
+	doc.db_set(
+		{
+			"purchase_invoice": name,
+			"status": LINKED,
+			"status_reason": reason,
+			"bank_account_check": bank_account_check,
+		}
+	)
+	return {"status": LINKED, "reason": reason, "purchase_invoice": name, "differs": bool(notes)}
+
+
+def describe_differences(doc, purchase_invoice) -> list[str]:
+	"""
+	How a Purchase Invoice made by hand differs from its KSeF invoice: its Supplier, bill number, currency and
+	totals
+	"""
+	notes = []
+	supplier_nip = frappe.db.get_value("Supplier", purchase_invoice.supplier, "tax_id")
+	if normalise_nip(supplier_nip) != normalise_nip(doc.seller_nip):
+		notes.append(
+			_("Its Supplier, {0}, hasn't the seller's NIP, {1}").format(
+				purchase_invoice.supplier, doc.seller_nip
+			)
 		)
-	doc.db_set({"purchase_invoice": name, "status": LINKED, "status_reason": None})
+	if normalise_bill_no(purchase_invoice.bill_no) != normalise_bill_no(doc.invoice_number):
+		notes.append(
+			_("Its bill number, {0}, isn't the invoice's, {1}").format(
+				purchase_invoice.bill_no or _("none"), doc.invoice_number
+			)
+		)
+	currency = doc.currency or frappe.get_cached_value("Company", doc.company, "default_currency")
+	if purchase_invoice.currency != currency:
+		notes.append(_("It is in {0}, the invoice in {1}").format(purchase_invoice.currency, currency))
+	return notes + check_totals(doc, purchase_invoice)
 
 
 def check_totals(doc, purchase_invoice, left_out_net: float = 0) -> list[str]:
@@ -1591,7 +1719,7 @@ def copy_submitted(doc, method=None) -> None:
 	A Purchase Invoice of a KSeF invoice submitted is its copy, finished: the KSeF Invoice links to it and is
 	Copied, its reason cleared, only where the Purchase Invoice is the app's copy: while Copied or Partly
 	Copied (a draft the app made, or one made here by hand, completed or re-checked), or Needs Review as its
-	copy was cancelled and this amends it. Linked (a Purchase Invoice staff made before the pull) stays Linked,
+	copy was cancelled and this amends it. Linked (a Purchase Invoice staff made by hand and linked) stays Linked,
 	linked to its amendment. Any other status is left as it is: Ignored is a person's decision, Storing Failed
 	keeps Store Again, and New, No Supplier or Not Copied are linked to it (Linked) when next made.
 	"""

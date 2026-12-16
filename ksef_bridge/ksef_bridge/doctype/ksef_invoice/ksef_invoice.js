@@ -120,6 +120,54 @@ frappe.ui.form.on("KSeF Invoice", {
 				__("Actions")
 			);
 		}
+		// A Purchase Invoice entered by hand for it: linked only by a person (the app links its own copies),
+		// told what differs from KSeF
+		if (stored && !standing) {
+			frm.add_custom_button(
+				__("Link Purchase Invoice"),
+				() =>
+					frappe.prompt(
+						{
+							fieldname: "purchase_invoice",
+							fieldtype: "Link",
+							options: "Purchase Invoice",
+							label: __("Purchase Invoice"),
+							reqd: 1,
+							default: frm.doc.__onload?.purchase_invoice_to_link,
+							description: __(
+								"One entered by hand for this invoice: it is given the KSeF number, and what differs from KSeF is said"
+							),
+							get_query: () => ({
+								filters: {
+									company: frm.doc.company,
+									docstatus: ["<", 2],
+									ksef_number: ["is", "not set"],
+								},
+							}),
+						},
+						({ purchase_invoice }) =>
+							frappe
+								.call({
+									method: `${KSEF_INVOICE}.link_purchase_invoice`,
+									args: { name: frm.doc.name, purchase_invoice },
+									freeze: true,
+								})
+								.then(({ message }) => {
+									frm.reload_doc();
+									frappe.msgprint({
+										title: __("Linked"),
+										message: frappe.utils
+											.escape_html(message.reason || "")
+											.replace(/\n/g, "<br>"),
+										indicator: message.differs ? "orange" : "green",
+									});
+								}),
+						__("Link a Purchase Invoice entered by hand"),
+						__("Link")
+					),
+				__("Actions")
+			);
+		}
 		if (frm.doc.status === "Storing Failed") {
 			frm.add_custom_button(__("Store Again"), () =>
 				frappe
