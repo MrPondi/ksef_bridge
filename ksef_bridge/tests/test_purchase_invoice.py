@@ -450,6 +450,18 @@ class TestTryingAgain(PurchaseInvoiceTestCase):
 		purchase_invoice.try_again()
 		self.assertSubmitted(invoice)
 
+	def test_the_daily_tries_run_on_the_long_queue(self):
+		# The default queue's jobs are cut off after 5 minutes, and a backlog asks the VAT white list once each
+		from ksef_bridge import hooks
+
+		daily_long = hooks.scheduler_events.get("daily_long", [])
+		for method in ("pick_up_waiting", "try_again"):
+			self.assertIn(f"ksef_bridge.purchase_invoice.{method}", daily_long)
+		self.assertNotIn("daily", hooks.scheduler_events)
+		job = frappe.new_doc("Scheduled Job Type")
+		job.frequency = "Daily Long"
+		self.assertEqual(job.get_queue_name(), "long")
+
 	def test_items_given_the_sellers_codes_try_it_again(self):
 		make_items(with_supplier_codes=False)
 		make_bank_account()
