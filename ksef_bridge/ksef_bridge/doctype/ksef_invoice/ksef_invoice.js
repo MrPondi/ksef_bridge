@@ -3,6 +3,38 @@
 
 const KSEF_INVOICE = "ksef_bridge.ksef_bridge.doctype.ksef_invoice.ksef_invoice";
 
+// Re-check a KSeF Invoice's draft copy, once confirmed (its lines may be copied again), and say what became of it
+function ksef_bridge_recheck(name) {
+	return new Promise((resolve) =>
+		frappe.confirm(
+			__(
+				"Re-check this draft against the KSeF invoice? If it matches the KSeF invoice line by line, it is submitted as it is. Otherwise its lines and its VAT rows are copied again from the KSeF invoice, with the Items as they are now: whatever was changed by hand in them, links to Purchase Receipts and Purchase Orders included, is replaced."
+			),
+			() => resolve()
+		)
+	).then(() =>
+		frappe
+			.call({ method: `${KSEF_INVOICE}.recheck`, args: { name }, freeze: true })
+			.then(({ message }) => {
+				if (message.docstatus === 1) {
+					frappe.show_alert({
+						message: __("{0} is submitted", [message.purchase_invoice]),
+						indicator: "green",
+					});
+				} else {
+					frappe.msgprint({
+						title: __("Still a draft"),
+						message: frappe.utils
+							.escape_html(message.reason || "")
+							.replace(/\n/g, "<br>"),
+						indicator: "orange",
+					});
+				}
+				return message;
+			})
+	);
+}
+
 frappe.ui.form.on("KSeF Invoice", {
 	refresh(frm) {
 		// What KSeF holds: read only. Its Purchase Invoice is a copy, changed there
@@ -11,11 +43,17 @@ frappe.ui.form.on("KSeF Invoice", {
 		const docstatus = frm.doc.__onload?.purchase_invoice_docstatus;
 		const standing = frm.doc.purchase_invoice && [0, 1].includes(docstatus);
 		const stored = !["Ignored", "Storing Failed"].includes(frm.doc.status);
-		// One button: the copy while it stands; else the Supplier to create; else a copy to make, by hand
+		// One button: the copy while it stands (and Re-check while it is a draft of the app's); else the
+		// Supplier to create; else a copy to make, by hand
 		if (standing) {
 			frm.add_custom_button(__("Purchase Invoice"), () =>
 				frappe.set_route("Form", "Purchase Invoice", frm.doc.purchase_invoice)
 			);
+			if (frm.doc.__onload?.can_recheck) {
+				frm.add_custom_button(__("Re-check"), () =>
+					ksef_bridge_recheck(frm.doc.name).then(() => frm.reload_doc())
+				).addClass("btn-primary");
+			}
 		} else if (frm.doc.status === "No Supplier") {
 			frm.add_custom_button(__("Create Supplier"), () =>
 				frappe.new_doc("Supplier", {

@@ -15,6 +15,9 @@ while, the site's integrations off. Nothing is emailed or notified from here: th
   went on; it says nothing of the status);
 - `token_valid_to`, `token_days_left`, `last_pull_on`, `last_successful_pull_on`, `last_pull_message`, and
   `integrations_live` (the site's).
+
+`get_draft_purchase_invoices` (whitelisted) gives the KSeF Invoices whose Purchase Invoice is still a draft,
+unfinished: `{"count": ..., "invoices": [...]}`.
 """
 
 from datetime import timedelta
@@ -163,3 +166,59 @@ def get_level(alerts: list[dict]) -> str | None:
 		if any(alert["level"] == level for alert in alerts):
 			return LEVELS[level]
 	return None
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def get_draft_purchase_invoices(company: str | None = None) -> dict:
+	"""
+	The KSeF Invoices (of one Company, if given) whose Purchase Invoice is still a draft, so unfinished: one
+	that carries the KSeF number, docstatus 0, whoever made it (the app's draft short of lines, Partly Copied;
+	one made by hand from the KSeF Invoice; a Purchase Invoice staff made before the pull, Linked; an
+	amendment of a cancelled copy), the oldest first (by posting date, when KSeF received it). Only the
+	drafts the user may read, as the Purchase Invoice list shows them (roles and User Permissions, by
+	Company, Supplier or any other); the KSeF Invoice's status, number, date and total only where the user may
+	read it too (else None). `{"count": n, "invoices": [{"ksef_invoice", "purchase_invoice", "status",
+	"company", "supplier", "invoice_number", "issue_date", "grand_total"}, ...]}`. prestige_garden's workspace
+	counts them: keep its name and keys.
+	"""
+	if not frappe.has_permission("Purchase Invoice", "read"):
+		return {"count": 0, "invoices": []}
+	filters = {"docstatus": 0, "ksef_number": ("is", "set")}
+	if company:
+		filters["company"] = company
+	drafts = frappe.get_list(
+		"Purchase Invoice",
+		filters=filters,
+		fields=["name", "ksef_number", "company", "supplier"],
+		order_by="posting_date asc, name asc",
+	)
+	if not drafts:
+		return {"count": 0, "invoices": []}
+	invoices = (
+		{
+			invoice.name: invoice
+			for invoice in frappe.get_list(
+				"KSeF Invoice",
+				filters={"name": ("in", [draft.ksef_number for draft in drafts])},
+				fields=["name", "status", "invoice_number", "issue_date", "grand_total"],
+			)
+		}
+		if frappe.has_permission("KSeF Invoice", "read")
+		else {}
+	)
+	rows = []
+	for draft in drafts:
+		invoice = invoices.get(draft.ksef_number) or frappe._dict()
+		rows.append(
+			frappe._dict(
+				ksef_invoice=draft.ksef_number,
+				purchase_invoice=draft.name,
+				status=invoice.status,
+				company=draft.company,
+				supplier=draft.supplier,
+				invoice_number=invoice.invoice_number,
+				issue_date=invoice.issue_date,
+				grand_total=invoice.grand_total,
+			)
+		)
+	return {"count": len(rows), "invoices": rows}

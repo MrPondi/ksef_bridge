@@ -2,7 +2,7 @@
 
 Brings the invoices your company receives in [KSeF](https://ksef.podatki.gov.pl/) (Krajowy System e-Faktur, Poland's National e-Invoice System) into ERPNext: each one as a read-only record of what KSeF holds, with its original XML, and then copied into a Purchase Invoice of your Supplier, submitted when it agrees with KSeF.
 
-> **Status:** incoming invoices are pulled from KSeF every hour into KSeF Invoices, with their XML, and become Purchase Invoices of the Suppliers whose Tax ID is the seller's NIP: submitted when they agree with KSeF to the grosz. One with lines that match no Item becomes a draft of the lines that do, for you to add the rest. Any other is left for you, with the reason, to make as a draft from its KSeF Invoice. Sending your own invoices to KSeF is planned only: see [ROADMAP.md](ROADMAP.md).
+> **Status:** incoming invoices are pulled from KSeF every hour into KSeF Invoices, with their XML, and become Purchase Invoices of the Suppliers whose Tax ID is the seller's NIP: submitted when they agree with KSeF to the grosz. One with lines that match no Item becomes a draft of the lines that do, saying why: fix the Items and press Re-check, and it is completed and submitted (or add the rest yourself). Any other is left for you, with the reason, to make as a draft from its KSeF Invoice. Sending your own invoices to KSeF is planned only: see [ROADMAP.md](ROADMAP.md).
 
 The site calls KSeF and the VAT white list only once its site config allows it (`bench --site <site> set-config -p integrations_live 1`, in the site's own config): a site restored or copied from another calls neither.
 

@@ -1,9 +1,10 @@
 """
 Phase 2: KSeF Invoices copied into Purchase Invoices, one way. The KSeF Invoice is the record of what KSeF holds
-and stays as it is; the Purchase Invoice is a copy of it, which staff may change, cancel or delete without
-touching the KSeF Invoice. Each links to the other: the Purchase Invoice by its `ksef_number`, the KSeF Invoice
-by its `purchase_invoice`, the copy last made of it (written only when it is made, from the KSeF side). Staff
-make it again from the KSeF Invoice once its copy is cancelled or deleted.
+and stays as it is; the Purchase Invoice is a copy of it, which staff may change, cancel or delete, touching
+nothing of the KSeF Invoice but its status: Copied once the copy is submitted, Needs Review once it is
+cancelled (`copy_submitted`, `copy_cancelled`). Each links to the other: the Purchase Invoice by its
+`ksef_number`, the KSeF Invoice by its `purchase_invoice`, the copy last made of it (written when it is made,
+re-checked or submitted). Staff make it again from the KSeF Invoice once its copy is cancelled or deleted.
 
 - **The Supplier** is the one enabled Supplier whose tax ID is the seller's NIP (user's decision: Supplier
   data is kept with care, so it is trusted). An invoice of a seller no Supplier has, or several have, is No
@@ -20,10 +21,13 @@ make it again from the KSeF Invoice once its copy is cancelled or deleted.
 - **But lines that match no Item make a draft of those that do** (the owner's decision, which replaces the
   rule above for them only). A line without an Item, or whose unit isn't one of its Item's for certain, is
   left out, and the lines that match are copied into a draft, as a submitted copy would have them, with the
-  invoice's VAT in full: Partly Copied, the lines left out said on both documents, for staff to add them and
-  submit it. Only when all else is as for a submitted copy (the totals, less the lines left out, the bank
-  account, the receipts, the currency); when no line matches, none is made (Not Copied). The draft is the
-  copy: nothing is made again while it stands, and once deleted the app may copy the invoice again.
+  invoice's VAT in full: Partly Copied, the lines left out said on both documents. Only when all else is as
+  for a submitted copy (the totals, less the lines left out, the bank account, the receipts, the currency);
+  when no line matches, none is made (Not Copied). The draft is the copy: nothing makes another while it
+  stands, and once deleted the app may copy the invoice again.
+- **Re-check** (the owner's workflow): staff fix in ERPNext's data what kept the lines out, and re-check the
+  draft (`recheck_draft`): updated in place, submitted as it is when staff completed it, else its lines copied
+  again with the data as it is now, submitted once every line matches, else saved with why.
 - **One registry, the KSeF number:** a Purchase Invoice carries it, and only one that isn't cancelled may. One
   that carries it, a draft included, is the copy: no other is made. A Purchase Invoice made by hand, of the
   Supplier and with the invoice's number as its `bill_no` (case, spaces and separators aside), is linked
@@ -50,13 +54,15 @@ Corrections, advance invoices and their settlements are left for a person (Needs
 
 import re
 from collections import defaultdict
+from dataclasses import dataclass
+from dataclasses import field as default
 
 import frappe
 from frappe import _
 from frappe.model.meta import get_field_precision
 from frappe.utils import cint, cstr, flt, getdate, strip_html, today
 
-from ksef_bridge.units import UnitNotFound, find_unit
+from ksef_bridge.units import UnitNotFound, find_unit, get_item_units
 from ksef_bridge.utils import TRANSIENT_ERRORS, IntegrationsOff, integrations_live, normalise_nip, skipped
 from ksef_bridge.white_list import is_account_on_white_list, normalise_account
 
@@ -71,7 +77,7 @@ NO_SUPPLIER = "No Supplier"
 COPIED = "Copied"
 LINKED = "Linked"
 NOT_COPIED = "Not Copied"
-# Made on its own as a draft of the lines that match an Item, for staff to add the others
+# Made on its own as a draft of the lines that match an Item, for staff to fix the others' cause and re-check
 PARTLY_COPIED = "Partly Copied"
 NEEDS_REVIEW = "Needs Review"
 IGNORED = "Ignored"
@@ -80,6 +86,8 @@ STORING_FAILED = "Storing Failed"
 WAITING = (NEW, NO_SUPPLIER)
 # And those it couldn't submit, tried again
 TO_MAKE = (*WAITING, NOT_COPIED)
+# Those whose draft copy may be re-checked: the app's partial draft, or one made by hand from the KSeF Invoice
+RECHECKED = (PARTLY_COPIED, COPIED)
 
 
 class DraftError(Exception):
@@ -227,43 +235,12 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 		return existing
 
 	connection = frappe.get_doc(CONNECTION, doc.ksef_connection)
-	if doc.form_code != "FA (3)":
-		raise DraftError(
-			_("{0} invoices aren't copied: make the Purchase Invoice by hand").format(doc.form_code)
-		)
-	if doc.invoice_type not in DRAFTABLE_TYPES:
-		raise DraftError(
-			_(
-				"{0} invoices (corrections, advance invoices and their settlements) aren't copied for now: "
-				"make the Purchase Invoice by hand"
-			).format(doc.invoice_type)
-		)
-	if not connection.input_vat_account:
-		raise DraftError(_("The KSeF Connection has no input VAT account"))
-
-	lines = [line for line in doc.items if not line.before_correction]
-	if not lines:
-		raise DraftError(_("The invoice has no lines"))
-	# A price the Purchase Invoice can't hold: for a person, and not tried again, as no data of ERPNext's fixes it
-	notes = check_unit_prices(doc, lines)
-	if notes and not by_hand:
-		raise DraftError(describe_made_by_hand(notes))
-
-	# An Item picked on a line before KSeF Invoices were read-only still counts, while enabled
-	picked = get_enabled_items([line.item for line in lines if line.item])
-	items = {line.name: line.item if line.item in picked else find_item(supplier, line) for line in lines}
-	units, unit_notes = find_units(lines, items)
-	# Made on its own, the lines without an Item, or whose unit isn't found for certain, are left out of a draft
-	# of the others (the owner's decision), unless none is left; made by hand, they are copied, for staff to fix
-	left_out, problems = [], []
-	if not by_hand:
-		left_out = [line for line in lines if not items[line.name] or line.name in unit_notes]
-		problems = [describe_unmatched_line(line, supplier, unit_notes) for line in left_out]
-		if len(left_out) == len(lines):
-			raise NotSubmittable(describe_not_made(problems))
-		left_out_names = {line.name for line in left_out}
-		lines = [line for line in lines if line.name not in left_out_names]
-	left_out_note = describe_left_out(left_out, supplier, unit_notes) if left_out else None
+	check_copyable(doc, connection)
+	matched = match_lines(doc, supplier, by_hand)
+	if not matched.lines:
+		raise NotSubmittable(describe_not_made(matched.problems))
+	notes, left_out = matched.notes, matched.left_out
+	left_out_note = describe_left_out(left_out, supplier, matched.unit_notes) if left_out else None
 
 	# Asked before the Purchase Invoice is inserted, so that no lock its insert takes is held while the VAT
 	# white list answers
@@ -271,10 +248,10 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 	currency_note = check_currency(doc)
 
 	purchase_invoice, made_notes = make_purchase_invoice(
-		doc, connection, supplier, lines, items, units, unit_notes, remarks=left_out_note
+		doc, connection, supplier, matched, remarks=left_out_note
 	)
 	notes.extend(made_notes)
-	notes.extend(check_totals(doc, purchase_invoice, sum(get_net_amount(line) for line in left_out)))
+	notes.extend(check_totals(doc, purchase_invoice, matched.left_out_net))
 	if currency_note:
 		notes.append(currency_note)
 	if bank_account_check:
@@ -289,9 +266,9 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 		)
 	elif notes:
 		# Undone with the savepoint: on its own, a copy is submitted, a draft only short of lines, or not made
-		raise NotSubmittable(describe_not_made(problems + notes))
+		raise NotSubmittable(describe_not_made(matched.problems + notes))
 	elif left_out:
-		# The copy, a draft: staff add the lines left out and submit it
+		# The copy, a draft: staff fix what kept the lines out and re-check it, or add them and submit it
 		purchase_invoice.add_comment("Comment", left_out_note)
 		status, reason = PARTLY_COPIED, left_out_note
 	else:
@@ -307,6 +284,366 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 		}
 	)
 	return purchase_invoice.name
+
+
+def check_copyable(doc, connection) -> None:
+	"""
+	DraftError when a KSeF Invoice's kind isn't copied, or its connection can't book its VAT
+	"""
+	if doc.form_code != "FA (3)":
+		raise DraftError(
+			_("{0} invoices aren't copied: make the Purchase Invoice by hand").format(doc.form_code)
+		)
+	if doc.invoice_type not in DRAFTABLE_TYPES:
+		raise DraftError(
+			_(
+				"{0} invoices (corrections, advance invoices and their settlements) aren't copied for now: "
+				"make the Purchase Invoice by hand"
+			).format(doc.invoice_type)
+		)
+	if not connection.input_vat_account:
+		raise DraftError(_("The KSeF Connection has no input VAT account"))
+
+
+@dataclass
+class Matched:
+	"""
+	An invoice's lines matched to Items: those to copy (`lines`), each one's Item (`items`, by line) and unit
+	(`units`), why a unit wasn't found for certain (`unit_notes`), and, made on its own, the lines left out
+	with why (`problems`); `notes` are what is said of the lines copied (by hand: their unit prices)
+	"""
+
+	lines: list
+	items: dict
+	units: dict
+	unit_notes: dict
+	left_out: list = default(default_factory=list)
+	problems: list = default(default_factory=list)
+	notes: list = default(default_factory=list)
+
+	@property
+	def left_out_net(self) -> float:
+		return sum(get_net_amount(line) for line in self.left_out)
+
+
+def match_lines(doc, supplier: str, by_hand: bool = False) -> Matched:
+	"""
+	Match a KSeF Invoice's lines to the Supplier's Items and their units, with ERPNext's data as it is now:
+	the first copy and a Re-check of its draft alike. Made on its own, the lines without an Item, or whose unit
+	isn't found for certain, are left out (`lines` is empty when none matches); made by hand, they are copied,
+	for staff to fix. DraftError when there is nothing to copy, or, on its own, a unit price the Purchase
+	Invoice can't hold.
+	"""
+	lines = [line for line in doc.items if not line.before_correction]
+	if not lines:
+		raise DraftError(_("The invoice has no lines"))
+	# A price the Purchase Invoice can't hold: for a person, and not tried again, as no data of ERPNext's fixes it
+	notes = check_unit_prices(doc, lines)
+	if notes and not by_hand:
+		raise DraftError(describe_made_by_hand(notes))
+
+	# An Item picked on a line before KSeF Invoices were read-only still counts, while enabled
+	picked = get_enabled_items([line.item for line in lines if line.item])
+	items = {line.name: line.item if line.item in picked else find_item(supplier, line) for line in lines}
+	units, unit_notes = find_units(lines, items)
+	matched = Matched(lines, items, units, unit_notes, notes=notes)
+	# Made on its own, the lines without an Item, or whose unit isn't found for certain, are left out of a draft
+	# of the others (the owner's decision); made by hand, they are copied, for staff to fix
+	if not by_hand:
+		matched.left_out = [line for line in lines if not items[line.name] or line.name in unit_notes]
+		matched.problems = [describe_unmatched_line(line, supplier, unit_notes) for line in matched.left_out]
+		left_out_names = {line.name for line in matched.left_out}
+		matched.lines = [line for line in lines if line.name not in left_out_names]
+	return matched
+
+
+# Re-check: a draft copy brought up to date in place, once staff have fixed what kept it a draft
+
+
+def recheck_draft(doc) -> dict:
+	"""
+	Re-check the draft copy of a KSeF Invoice (Partly Copied, or made here by hand) in place: its name,
+	header, comments and attachments kept (the owner's workflow: staff fix in ERPNext's data what kept its
+	lines out, then re-check it). The KSeF Invoice and the draft are locked.
+
+	- A draft staff completed is submitted as it is, when it matches the KSeF Invoice line by line
+	  (`compare_with_ksef`: each line a row of its Item, in its unit, of its net, and none of what keeps the
+	  first copy from being submitted still standing) and nothing else is said of it.
+	- Any other has its lines and VAT copied again from the KSeF Invoice, with ERPNext's Items, Supplier Part
+	  Numbers and units as they are now, in place of its own (hand edits to its lines included): submitted
+	  when every line matches and nothing is said of it, else saved, Partly Copied, with why (the KSeF
+	  Invoice's reason, the draft's remarks and a comment).
+	- Whatever fails, the draft is left as it was, and only the KSeF Invoice's reason says why.
+
+	Matching is local: the VAT white list is asked again only when something was said of the bank account when
+	the draft was made (integrations off, it says so, and the draft isn't submitted), and before anything is
+	locked, so no lock is held while it answers. The status is written here, past the KSeF Invoice's
+	permissions: whoever may submit the draft may re-check it.
+	"""
+	# Asked before the locks, as the first copy asks before its insert: the seller's account and NIP are
+	# KSeF's, and don't change; the Supplier is the draft's, read again once locked
+	asked = ask_bank_account_again(doc)
+	now = frappe.db.get_value(
+		KSEF_INVOICE,
+		doc.name,
+		["status", "status_reason", "purchase_invoice", "bank_account_check"],
+		as_dict=True,
+		for_update=True,
+	)
+	doc.update(now)
+	# The registry is the KSeF number: the draft that carries it is the copy (an amendment's included)
+	draft_name = frappe.db.get_value(
+		"Purchase Invoice", {"ksef_number": doc.name, "docstatus": 0}, "name", for_update=True
+	)
+	if not draft_name:
+		frappe.throw(_("{0} has no draft Purchase Invoice to re-check").format(doc.name))
+	if doc.status not in RECHECKED:
+		frappe.throw(
+			_(
+				"{0} is {1}: only a draft the app copied (Partly Copied, or made by hand from the KSeF Invoice) is "
+				"re-checked. Finish {2} by hand."
+			).format(doc.name, _(doc.status), draft_name)
+		)
+	draft = frappe.get_doc("Purchase Invoice", draft_name)
+	draft.check_permission("submit")
+	connection = frappe.get_doc(CONNECTION, doc.ksef_connection)
+	try:
+		check_copyable(doc, connection)
+		matched = match_lines(doc, draft.supplier)
+	except DraftError as error:
+		frappe.throw(
+			_("{0} isn't re-checked: finish {1} by hand. {2}").format(
+				doc.name, draft_name, strip_html(str(error))
+			)
+		)
+
+	savepoint = "ksef_recheck"
+	frappe.db.savepoint(savepoint)
+	try:
+		if doc.bank_account_check and asked.get("supplier") != draft.supplier:
+			# Said of since it was read, or the draft's Supplier changed: asked now, rarely, under the locks
+			asked = {"supplier": draft.supplier, "check": check_bank_account(doc, draft.supplier)}
+		bank_account_check = asked.get("check") if doc.bank_account_check else None
+		status, reason = recheck_lines(doc, connection, draft, matched, bank_account_check)
+	except TRANSIENT_ERRORS:
+		raise
+	except frappe.PermissionError:
+		frappe.db.rollback(save_point=savepoint)
+		raise
+	except Exception as error:
+		# The draft as it was, still the copy: only the reason says what the re-check found
+		frappe.db.rollback(save_point=savepoint)
+		frappe.clear_messages()
+		if not isinstance(error, DraftError | frappe.ValidationError):
+			frappe.log_error(
+				title=_("The draft of {0} couldn't be re-checked").format(doc.name),
+				reference_doctype=KSEF_INVOICE,
+				reference_name=doc.name,
+			)
+		reason = "\n".join(
+			[
+				_("Re-checked, and the draft is left as it was:"),
+				strip_html(str(error)) or error.__class__.__name__,
+			]
+		)
+		doc.db_set("status_reason", reason)
+		return {"status": doc.status, "reason": reason, "purchase_invoice": draft_name, "docstatus": 0}
+
+	doc.db_set(
+		{
+			"purchase_invoice": draft.name,
+			"status": status,
+			"status_reason": reason,
+			"bank_account_check": bank_account_check,
+		}
+	)
+	return {
+		"status": status,
+		"reason": reason,
+		"purchase_invoice": draft.name,
+		"docstatus": draft.docstatus,
+	}
+
+
+def ask_bank_account_again(doc) -> dict:
+	"""
+	What is amiss with the account the invoice asks to be paid to, asked again only when something was said of
+	it when the draft was made, for the Supplier of the draft as it is now; read without locks
+	"""
+	if not frappe.db.get_value(KSEF_INVOICE, doc.name, "bank_account_check"):
+		return {}
+	supplier = frappe.db.get_value("Purchase Invoice", {"ksef_number": doc.name, "docstatus": 0}, "supplier")
+	if not supplier:
+		return {}
+	return {"supplier": supplier, "check": check_bank_account(doc, supplier)}
+
+
+def recheck_lines(
+	doc, connection, draft, matched: Matched, bank_account_check: str | None
+) -> tuple[str, str | None]:
+	"""
+	Submit a draft staff completed, when it matches the KSeF Invoice line by line, or copy its lines again; the
+	KSeF Invoice's status and reason then. DraftError, for the caller to roll back, when no line matches now.
+	"""
+	supplier = draft.supplier
+	others = [note for note in (check_currency(doc), bank_account_check) if note]
+
+	if not compare_with_ksef(doc, connection, draft):
+		# Completed by hand, as the KSeF invoice is: submitted as it is, its lines staff's
+		if others:
+			reason = describe_not_submitted(others)
+			draft.add_comment("Comment", reason)
+			return doc.status, reason
+		if cstr(draft.remarks) == cstr(doc.status_reason):
+			draft.remarks = None
+		if refused := try_submit(draft):
+			reason = describe_not_submitted([refused])
+			draft.add_comment("Comment", reason)
+			return doc.status, reason
+		draft.add_comment("Comment", _("Re-checked: it has every line of the KSeF invoice, and is submitted"))
+		return COPIED, None
+
+	if not matched.lines:
+		raise DraftError("\n".join([_("No line matches an Item now:"), *matched.problems]))
+	left_out = matched.left_out
+	notes = set_lines(doc, connection, draft, matched)
+	if cstr(draft.remarks) == cstr(doc.status_reason):
+		draft.remarks = None
+	notes.extend(save_lines(doc, draft, supplier, matched))
+	notes.extend(check_totals(doc, draft, matched.left_out_net))
+	notes.extend(others)
+
+	if not left_out and not notes:
+		if not (refused := try_submit(draft)):
+			draft.add_comment(
+				"Comment",
+				_(
+					"Re-checked: every line matches an Item now, so its lines are copied again and it is submitted"
+				),
+			)
+			return COPIED, None
+		notes.append(refused)
+
+	if left_out:
+		reason = "\n".join([describe_left_out(left_out, supplier, matched.unit_notes), *notes])
+	else:
+		reason = describe_not_submitted(notes)
+	draft.db_set("remarks", reason)
+	draft.add_comment("Comment", reason)
+	return PARTLY_COPIED, reason
+
+
+def compare_with_ksef(doc, connection, draft) -> list[str]:
+	"""
+	Why a draft isn't its KSeF Invoice, line by line, if it isn't (nothing when it is): as many rows as the
+	invoice has lines, each line accounted for by a row of its own with an Item (the one the line's code finds,
+	if it finds one), its quantity in the line's unit (that Item's for certain, through the Item's conversion
+	factor), and its net; a row whose Item has Purchase Receipts still to bill linked to one (the first copy
+	says so of it, else); the VAT rows the invoice's, by rate, on the connection's account; and the totals the
+	invoice's. A Purchase Invoice's rows carry no VAT rate (its VAT is one row per rate), so the rates are
+	compared by the VAT rows. When in doubt, it isn't: then the draft is copied again.
+	"""
+	lines = [line for line in doc.items if not line.before_correction]
+	rows = list(draft.items)
+	if len(rows) != len(lines):
+		return [_("It has {0} lines, the KSeF invoice {1}").format(len(rows), len(lines))]
+	picked = get_enabled_items([line.item for line in lines if line.item])
+	unused = list(rows)
+	notes = []
+	for position, line in enumerate(lines):
+		expected = line.item if line.item in picked else find_item(draft.supplier, line)
+		reasons = {}
+		for row in list(unused):
+			reasons[row.name] = describe_row_mismatch(doc, draft, line, row, expected)
+			if not reasons[row.name]:
+				unused.remove(row)
+				break
+		else:
+			# None is the line: what is wrong with the row in its place, if still unpaired, says why
+			same = rows[position] if rows[position] in unused else None
+			notes.append(
+				reasons[same.name]
+				if same
+				else _("Line {0}: no row of the draft is it").format(line.line_no or line.idx)
+			)
+	if notes:
+		return notes
+
+	expected_vat = sorted(
+		(connection.input_vat_account, flt(tax.tax_amount, 2)) for tax in doc.taxes if flt(tax.tax_amount)
+	)
+	draft_vat = sorted(
+		(tax.account_head, flt(tax.tax_amount, 2))
+		for tax in draft.taxes
+		if flt(tax.tax_amount) or tax.charge_type != "Actual"
+	)
+	if draft_vat != expected_vat or any(
+		tax.charge_type != "Actual" or tax.add_deduct_tax != "Add" for tax in draft.taxes
+	):
+		notes.append(_("Its VAT rows aren't the KSeF invoice's, one per rate"))
+	return notes + check_totals(doc, draft)
+
+
+def describe_row_mismatch(doc, draft, line, row, expected: str | None) -> str | None:
+	"""
+	Why a draft's row isn't a KSeF invoice's line, or None when it is
+	"""
+	number = line.line_no or line.idx
+	if not row.item_code:
+		return _("Line {0}: the row has no Item").format(number)
+	if expected and row.item_code != expected:
+		return _("Line {0}: its code finds {1}, not {2}").format(number, expected, row.item_code)
+	try:
+		_uom, factor = find_unit(row.item_code, line.unit, line.gtin)
+	except UnitNotFound as error:
+		return _("Line {0}: {1}").format(number, str(error))
+	units = get_item_units(row.item_code)
+	if row.uom not in units or abs(flt(units[row.uom]) - flt(row.conversion_factor)) > 1e-9:
+		return _("Line {0}: its row's unit, {1}, isn't one of {2}'s at its conversion factor").format(
+			number, row.uom, row.item_code
+		)
+	if abs(flt(row.qty) * flt(row.conversion_factor) - (flt(line.qty) or 1) * flt(factor)) > 1e-6:
+		return _("Line {0}: its row's quantity isn't the line's, {1} {2}").format(
+			number, f"{flt(line.qty) or 1:g}", cstr(line.unit).strip()
+		)
+	if abs(flt(row.net_amount or row.amount) - get_net_amount(line)) > TOTAL_TOLERANCE:
+		return _("Line {0}: its row's net isn't the line's, {1}").format(
+			number, f"{get_net_amount(line):.2f}"
+		)
+	if not row.pr_detail and get_receipt_rows(
+		{
+			"company": doc.company,
+			"supplier": draft.supplier,
+			"currency": doc.currency or frappe.get_cached_value("Company", doc.company, "default_currency"),
+			"item_code": row.item_code,
+			"this": draft.name,
+		}
+	):
+		return _("Line {0}: {1} has Purchase Receipts still to bill, and its row bills none").format(
+			number, row.item_code
+		)
+	return None
+
+
+def try_submit(purchase_invoice) -> str | None:
+	"""
+	Submit a draft re-checked; when ERPNext refuses, it stays a draft as it was saved, and what ERPNext said
+	"""
+	savepoint = "ksef_recheck_submit"
+	frappe.db.savepoint(savepoint)
+	try:
+		purchase_invoice.submit()
+	except frappe.ValidationError as error:
+		frappe.db.rollback(save_point=savepoint)
+		frappe.clear_messages()
+		purchase_invoice.reload()
+		return _("ERPNext refused its submit: {0}").format(strip_html(str(error)) or error.__class__.__name__)
+	return None
+
+
+def describe_not_submitted(notes: list[str]) -> str:
+	heading = _("Re-checked: every line has its Item, but the draft isn't submitted, as:")
+	return "\n".join([heading, *notes])
 
 
 def describe_not_made(notes: list[str]) -> str:
@@ -393,8 +730,9 @@ def describe_left_out(left_out: list, supplier: str, unit_notes: dict) -> str:
 	invoice gives it, and how to make it match next time
 	"""
 	heading = _(
-		"Copied as a draft without the lines that match no Item, or whose unit isn't the Item's: add them to "
-		"the Purchase Invoice and submit it. Its VAT is the invoice's in full, theirs included. Left out:"
+		"Copied as a draft without the lines that match no Item, or whose unit isn't the Item's: fix what "
+		"follows in the Items and Re-check it, or add them to the Purchase Invoice and submit it. Its VAT is the "
+		"invoice's in full, theirs included. Left out:"
 	)
 	return "\n".join([heading, *(describe_left_out_line(line, supplier, unit_notes) for line in left_out)])
 
@@ -443,21 +781,9 @@ def submit_purchase_invoice(purchase_invoice) -> None:
 		) from error
 
 
-def make_purchase_invoice(
-	doc,
-	connection,
-	supplier: str,
-	lines: list,
-	items: dict,
-	units: dict,
-	unit_notes: dict | None = None,
-	remarks: str | None = None,
-):
+def make_purchase_invoice(doc, connection, supplier: str, matched: Matched, remarks: str | None = None):
 	"""
-	A draft Purchase Invoice of the lines, inserted, and what is to be said of it. `items` gives each line's
-	Item, and `units` its unit and conversion factor; a line without an Item (made by hand) is copied without
-	it, for staff to pick, and one whose unit wasn't found (`unit_notes`, made by hand) in the Item's default,
-	for staff to check.
+	A draft Purchase Invoice of the matched lines, inserted, and what is to be said of it
 	"""
 	purchase_invoice = frappe.new_doc("Purchase Invoice")
 	purchase_invoice.update(
@@ -480,14 +806,30 @@ def make_purchase_invoice(
 		purchase_invoice.remarks = remarks
 	company_currency = frappe.get_cached_value("Company", doc.company, "default_currency")
 	if doc.currency and doc.currency != company_currency:
-		rate = doc.exchange_rate or next((line.exchange_rate for line in lines if line.exchange_rate), None)
+		rate = doc.exchange_rate or next(
+			(line.exchange_rate for line in matched.lines if line.exchange_rate), None
+		)
 		if rate:
 			purchase_invoice.conversion_rate = rate
 	if doc.due_date:
 		purchase_invoice.due_date = doc.due_date
 
+	notes = set_lines(doc, connection, purchase_invoice, matched)
+	notes.extend(save_lines(doc, purchase_invoice, supplier, matched))
+	return purchase_invoice, notes
+
+
+def set_lines(doc, connection, purchase_invoice, matched: Matched) -> list[str]:
+	"""
+	Give a Purchase Invoice the matched lines and the invoice's VAT, in place of any it has: what the first copy
+	and a Re-check share. A line without an Item (made by hand) is copied without it, for staff to pick, and
+	one whose unit wasn't found (made by hand) in the Item's default, for staff to check. What is said of them.
+	"""
+	purchase_invoice.set("items", [])
+	purchase_invoice.set("taxes", [])
+	items, units = matched.items, matched.units
 	notes = []
-	for line in lines:
+	for line in matched.lines:
 		net_amount = get_net_amount(line)
 		qty = flt(line.qty) or 1
 		row = {"qty": qty, "rate": net_amount / qty, "description": line.description or None}
@@ -513,13 +855,21 @@ def make_purchase_invoice(
 				"add_deduct_tax": "Add",
 			},
 		)
+	return notes
 
-	notes.extend(link_receipts_and_orders(doc, purchase_invoice, supplier))
+
+def save_lines(doc, purchase_invoice, supplier: str, matched: Matched) -> list[str]:
+	"""
+	Link a Purchase Invoice's lines to their receipts and orders and save it (insert a new one), without them
+	when ERPNext refuses them; what is said of it
+	"""
+	notes = link_receipts_and_orders(doc, purchase_invoice, supplier)
 	linked = any(item.purchase_receipt or item.purchase_order for item in purchase_invoice.items)
+	save = purchase_invoice.insert if purchase_invoice.is_new() else purchase_invoice.save
 	savepoint = "ksef_link_receipts"
 	frappe.db.savepoint(savepoint)
 	try:
-		purchase_invoice.insert()
+		save()
 	except frappe.ValidationError as error:
 		if not linked:
 			raise
@@ -528,16 +878,16 @@ def make_purchase_invoice(
 		frappe.clear_messages()
 		for item in purchase_invoice.items:
 			item.purchase_receipt = item.pr_detail = item.purchase_order = item.po_detail = None
-		purchase_invoice.insert()
+		save()
 		notes.append(_("Its receipts and orders couldn't be linked: {0}").format(strip_html(str(error))))
-	for line, row in zip(lines, purchase_invoice.items, strict=True):
-		if line.name in (unit_notes or {}):
+	for line, row in zip(matched.lines, purchase_invoice.items, strict=True):
+		if line.name in matched.unit_notes:
 			notes.append(
 				_("{0}. Copied in {1}: check its unit and quantity").format(
-					describe_unit_note(line, unit_notes), row.uom
+					describe_unit_note(line, matched.unit_notes), row.uom
 				)
 			)
-	return purchase_invoice, notes
+	return notes
 
 
 def link_receipts_and_orders(doc, purchase_invoice, supplier: str) -> list[str]:
@@ -553,6 +903,8 @@ def link_receipts_and_orders(doc, purchase_invoice, supplier: str) -> list[str]:
 	notes = []
 	currency = doc.currency or frappe.get_cached_value("Company", doc.company, "default_currency")
 	named_orders = {number.strip() for number in (doc.order_numbers or "").splitlines() if number.strip()}
+	# A draft re-checked bills nothing yet of what its lines are given again: its own rows aren't counted
+	this = "" if purchase_invoice.is_new() else purchase_invoice.name
 	# What this invoice's lines take of each row, as two lines may bill the same one
 	taken = defaultdict(float)
 	for item in purchase_invoice.items:
@@ -564,6 +916,7 @@ def link_receipts_and_orders(doc, purchase_invoice, supplier: str) -> list[str]:
 			"supplier": supplier,
 			"currency": currency,
 			"item_code": item.item_code,
+			"this": this,
 		}
 		receipts = get_receipt_rows(filters)
 		if row := next((row for row in receipts if row.uom == item.uom and covers(row, taken, qty)), None):
@@ -630,7 +983,7 @@ def get_receipt_rows(filters: dict) -> list:
 	"""
 	The submitted Purchase Receipts' rows of the Item still to bill, in any unit, the oldest first, each with its
 	quantity still to bill, in its unit: received, less what was returned and what Purchase Invoices (drafts
-	too) bill, which ERPNext keeps in the row's unit
+	too, but `this`, the one being made) bill, which ERPNext keeps in the row's unit
 	"""
 	rows = frappe.db.sql(
 		"""
@@ -652,10 +1005,10 @@ def get_receipt_rows(filters: dict) -> list:
 		frappe.db.sql(
 			"""
 			select pr_detail, sum(qty) from `tabPurchase Invoice Item`
-			where pr_detail in %(names)s and docstatus < 2
+			where pr_detail in %(names)s and docstatus < 2 and parent != %(this)s
 			group by pr_detail
 			""",
-			{"names": names},
+			{"names": names, "this": filters.get("this") or ""},
 		)
 	)
 	returned = dict(
@@ -678,7 +1031,7 @@ def get_receipt_rows(filters: dict) -> list:
 def get_order_rows(filters: dict) -> list:
 	"""
 	The submitted Purchase Orders' rows of the Item still to bill, each with its quantity still to bill:
-	ordered, less what Purchase Invoices (drafts too) bill
+	ordered, less what Purchase Invoices (drafts too, but `this`, the one being made) bill
 	"""
 	rows = frappe.db.sql(
 		"""
@@ -699,10 +1052,10 @@ def get_order_rows(filters: dict) -> list:
 		frappe.db.sql(
 			"""
 			select po_detail, sum(qty) from `tabPurchase Invoice Item`
-			where po_detail in %(names)s and docstatus < 2
+			where po_detail in %(names)s and docstatus < 2 and parent != %(this)s
 			group by po_detail
 			""",
-			{"names": [row.name for row in rows]},
+			{"names": [row.name for row in rows], "this": filters.get("this") or ""},
 		)
 	)
 	for row in rows:
@@ -1128,7 +1481,88 @@ def warn_of_a_shared_nip(doc, method=None) -> None:
 		)
 
 
-# Purchase Invoice events: they read the KSeF Invoice, never write it
+# Purchase Invoice events: they read the KSeF Invoice, but keep its status true to its copy on submit and cancel
+
+
+def copy_submitted(doc, method=None) -> None:
+	"""
+	A Purchase Invoice of a KSeF invoice submitted is its copy, finished: the KSeF Invoice links to it and is
+	Copied, its reason cleared, only where the Purchase Invoice is the app's copy: while Copied or Partly
+	Copied (a draft the app made, or one made here by hand, completed or re-checked), or Needs Review as its
+	copy was cancelled and this amends it. Linked (a Purchase Invoice staff made before the pull) stays Linked,
+	linked to its amendment. Any other status is left as it is: Ignored is a person's decision, Storing Failed
+	keeps Store Again, and New, No Supplier or Not Copied are linked to it (Linked) when next made.
+	"""
+	if not doc.get("ksef_number"):
+		return
+	invoice = frappe.db.get_value(
+		KSEF_INVOICE,
+		doc.ksef_number,
+		["status", "status_reason", "purchase_invoice"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not invoice:
+		return
+	amends_the_copy = bool(invoice.purchase_invoice) and doc.get("amended_from") == invoice.purchase_invoice
+	if invoice.status in RECHECKED or (invoice.status == NEEDS_REVIEW and amends_the_copy):
+		values = {"purchase_invoice": doc.name, "status": COPIED, "status_reason": None}
+	elif invoice.status == LINKED and amends_the_copy:
+		values = {"purchase_invoice": doc.name}
+	else:
+		return
+	if any(invoice.get(field) != value for field, value in values.items()):
+		frappe.db.set_value(KSEF_INVOICE, doc.ksef_number, values)
+
+
+def copy_cancelled(doc, method=None) -> None:
+	"""
+	A KSeF Invoice's copy cancelled, by a person: it is Needs Review, saying so, and nothing makes it again on its
+	own, the cancelled copy deleted or not (`is_to_make`, `list_to_make` and the daily jobs leave Needs Review
+	alone), until the owner says otherwise; staff amend the copy (submitted, it is Copied again), or make it
+	again from the KSeF Invoice (Make Purchase Invoice Again). A Linked copy is staff's own: left as it is.
+	"""
+	if not doc.get("ksef_number"):
+		return
+	invoice = frappe.db.get_value(
+		KSEF_INVOICE, doc.ksef_number, ["status", "purchase_invoice"], as_dict=True, for_update=True
+	)
+	if not invoice or invoice.purchase_invoice != doc.name or invoice.status not in RECHECKED:
+		return
+	frappe.db.set_value(
+		KSEF_INVOICE,
+		doc.ksef_number,
+		{"status": NEEDS_REVIEW, "status_reason": describe_copy_cancelled(doc.name)},
+	)
+
+
+def describe_copy_cancelled(name: str) -> str:
+	return _(
+		"Its Purchase Invoice {0} was cancelled: amend it, or make it again here (Make Purchase Invoice Again). "
+		"Nothing makes it again on its own."
+	).format(name)
+
+
+def show_ksef_invoice(doc, method=None) -> None:
+	"""
+	A draft of a KSeF invoice shows why it is a draft (its KSeF Invoice's reason), and whether it may be
+	re-checked
+	"""
+	if doc.docstatus != 0 or not doc.get("ksef_number"):
+		return
+	invoice = frappe.db.get_value(KSEF_INVOICE, doc.ksef_number, ["status", "status_reason"], as_dict=True)
+	if not invoice:
+		return
+	doc.set_onload(
+		"ksef_invoice",
+		{
+			"name": doc.ksef_number,
+			"status": invoice.status,
+			"reason": invoice.status_reason,
+			# Offered to whoever may submit it, as Re-check may
+			"recheck": invoice.status in RECHECKED and may_submit(doc),
+		},
+	)
 
 
 def validate_ksef_number(doc, method=None) -> None:
@@ -1161,3 +1595,9 @@ def warn_of_a_difference_from_ksef(doc, method=None) -> None:
 		return
 	if notes := check_totals(invoice, doc):
 		frappe.msgprint("<br>".join(notes), title=_("Not as in KSeF"), indicator="orange")
+
+
+def may_submit(purchase_invoice) -> bool:
+	"""Whether the user may submit a Purchase Invoice (a document or its name), and so Re-check its draft"""
+	allowed = frappe.has_permission("Purchase Invoice", "submit", doc=purchase_invoice)
+	return bool(allowed)

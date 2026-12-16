@@ -8,6 +8,9 @@ app_license = "gpl-3.0"
 # Purchase Invoices, Suppliers and Companies are ERPNext's
 required_apps = ["erpnext"]
 
+# A draft Purchase Invoice of a KSeF invoice: why it is a draft, and its Re-check
+doctype_js = {"Purchase Invoice": "public/js/purchase_invoice.js"}
+
 after_install = "ksef_bridge.install.after_install"
 after_migrate = "ksef_bridge.install.after_migrate"
 
@@ -16,9 +19,14 @@ export_python_type_annotations = True
 doc_events = {
 	"Purchase Invoice": {
 		# One registry, the KSeF number: one Purchase Invoice that isn't cancelled per KSeF Invoice. A Purchase
-		# Invoice is a copy of its KSeF Invoice, one way: nothing done to it changes the KSeF Invoice.
+		# Invoice is a copy of its KSeF Invoice, one way: nothing done to it changes the KSeF Invoice, but its
+		# status, kept true to the copy when it is submitted or cancelled.
 		"validate": "ksef_bridge.purchase_invoice.validate_ksef_number",
 		"before_submit": "ksef_bridge.purchase_invoice.warn_of_a_difference_from_ksef",
+		"on_submit": "ksef_bridge.purchase_invoice.copy_submitted",
+		"on_cancel": "ksef_bridge.purchase_invoice.copy_cancelled",
+		# A draft shows why it is one, and offers Re-check
+		"onload": "ksef_bridge.purchase_invoice.show_ksef_invoice",
 	},
 	"Supplier": {
 		# The Supplier whose Tax ID is the seller's NIP decides which invoices become Purchase Invoices
