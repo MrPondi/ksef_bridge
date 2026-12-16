@@ -907,6 +907,37 @@ class TestDrafts(PurchaseInvoiceTestCase):
 			[{"name": name, "docstatus": docstatus}],
 		)
 
+	def test_an_invoice_due_before_its_issue_needs_review_and_is_made_by_hand(self):
+		make_items()
+		make_bank_account()
+		# Issued on 13 December, due on 10 December: paid before it was issued
+		invoice = self.store_changed(("<Termin>2026-12-27</Termin>", "<Termin>2026-12-10</Termin>"))
+		invoice.reload()
+		self.assertEqual(invoice.status, "Needs Review")
+		self.assertIn("due date, 2026-12-10, is before its issue date, 2026-12-13", invoice.status_reason)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+		# Not adjusted on its own, nor tried again
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "Needs Review")
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+		# By hand: a draft, due on the issue date, saying so, for the person to correct
+		result = ksef_invoice.make_purchase_invoice(invoice.name)
+		draft = frappe.get_doc("Purchase Invoice", result["purchase_invoice"])
+		self.assertEqual(
+			(draft.docstatus, str(draft.bill_date), str(draft.due_date)), (0, "2026-12-13", "2026-12-13")
+		)
+		self.assertEqual(result["status"], "Copied")
+		self.assertIn("its due date is the issue date, 2026-12-13", result["reason"])
+		self.assertTrue(
+			any("its due date is the issue date" in comment for comment in self.get_comments(draft.name))
+		)
+		draft.due_date = "2026-12-20"
+		draft.save()
+		draft.submit()
+		self.assertCopySubmitted(invoice, draft)
+
 	def test_no_path_on_its_own_leaves_a_draft_when_the_submit_fails_unforeseen(self):
 		make_items()
 		make_bank_account()

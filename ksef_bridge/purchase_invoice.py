@@ -45,7 +45,9 @@ re-checked or submitted). Staff make it again from the KSeF Invoice once its cop
 - **VAT** is one Actual row per rate on the connection's input VAT account, with the invoice's own amounts,
   so the VAT is the invoice's to the grosz. Lines are its net values.
 - **Dates:** `bill_date` is the issue date; the posting date is when KSeF gave the invoice its number (when
-  the company received it, which is when its VAT may be deducted); the due date is the invoice's.
+  the company received it, which is when its VAT may be deducted); the due date is the invoice's. One due
+  before its issue date, which a Purchase Invoice can't be, is for a person (Needs Review): made by hand, due
+  on its issue date, said, for them to correct.
 - **The seller's bank account** is compared with the Supplier's known ones and with the VAT white list, and
   what doesn't agree is said.
 
@@ -274,6 +276,9 @@ def make_purchase_invoice_of(doc, by_hand: bool) -> str | None:
 
 	connection = frappe.get_doc(CONNECTION, doc.ksef_connection)
 	check_copyable(doc, connection)
+	if is_due_before_issue(doc) and not by_hand:
+		# Not adjusted on its own (the owner's decision): for a person, who makes it by hand and corrects it
+		raise DraftError(describe_due_before_issue(doc))
 	matched = match_lines(doc, supplier, by_hand)
 	if not matched.lines:
 		raise NotSubmittable(describe_not_made(matched.problems))
@@ -721,6 +726,28 @@ def describe_not_made(notes: list[str]) -> str:
 	return "\n".join([heading, *notes])
 
 
+def is_due_before_issue(doc) -> bool:
+	"""
+	Whether the invoice is due before it was issued (issued after it was paid, or for a month gone by): a
+	Purchase Invoice's due date can't be before its Supplier Invoice Date, the issue date
+	"""
+	return bool(doc.due_date and doc.issue_date and getdate(doc.due_date) < getdate(doc.issue_date))
+
+
+def describe_due_before_issue(doc) -> str:
+	return _(
+		"The invoice's due date, {0}, is before its issue date, {1}, and a Purchase Invoice's due date can't be "
+		"before its Supplier Invoice Date: make it here by hand, as a draft, and set its due date there"
+	).format(getdate(doc.due_date), getdate(doc.issue_date))
+
+
+def describe_due_date_set(doc) -> str:
+	return _(
+		"The invoice's due date, {0}, is before its issue date, {1}, which a Purchase Invoice can't have: its due "
+		"date is the issue date, {1}. Correct it if need be."
+	).format(getdate(doc.due_date), getdate(doc.issue_date))
+
+
 def describe_made_by_hand(notes: list[str]) -> str:
 	heading = _("No Purchase Invoice made: make it here by hand, and give its lines the invoice's amounts")
 	return "\n".join([heading, *notes])
@@ -878,10 +905,16 @@ def make_purchase_invoice(doc, connection, supplier: str, matched: Matched, rema
 		)
 		if rate:
 			purchase_invoice.conversion_rate = rate
+	notes = []
 	if doc.due_date:
 		purchase_invoice.due_date = doc.due_date
+		if is_due_before_issue(doc):
+			# ERPNext refuses a due date before the Supplier Invoice Date: made by hand, a draft of the issue date's,
+			# for the person to correct
+			purchase_invoice.due_date = doc.issue_date
+			notes.append(describe_due_date_set(doc))
 
-	notes = set_lines(doc, connection, purchase_invoice, matched)
+	notes.extend(set_lines(doc, connection, purchase_invoice, matched))
 	notes.extend(save_lines(doc, purchase_invoice, supplier, matched))
 	return purchase_invoice, notes
 
