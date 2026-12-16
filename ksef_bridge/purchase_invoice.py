@@ -1560,8 +1560,7 @@ def show_ksef_invoice(doc, method=None) -> None:
 			"status": invoice.status,
 			"reason": invoice.status_reason,
 			# Offered to whoever may submit it, as Re-check may
-			"recheck": invoice.status in RECHECKED
-			and may_submit(doc),
+			"recheck": invoice.status in RECHECKED and may_submit(doc),
 		},
 	)
 

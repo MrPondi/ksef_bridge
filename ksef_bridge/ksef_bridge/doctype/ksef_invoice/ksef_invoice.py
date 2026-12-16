@@ -106,9 +106,7 @@ class KSeFInvoice(Document):
 			# Re-check is offered to whoever may submit the draft, as it may submit it
 			self.set_onload(
 				"can_recheck",
-				docstatus == 0
-				and self.status in RECHECKED
-				and may_submit(self.purchase_invoice),
+				docstatus == 0 and self.status in RECHECKED and may_submit(self.purchase_invoice),
 			)
 
 	def validate(self):
