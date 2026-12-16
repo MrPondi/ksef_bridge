@@ -7,7 +7,7 @@ rate and extra data, and its XML attached unchanged. Only the pull makes them, a
 what KSeF holds. One the pull couldn't store is Storing Failed: Store Again stores it in full, once the cause
 is fixed. One whose seller is no one Supplier is No Supplier, and is copied into no Purchase Invoice until a
 Supplier has its NIP. Its Purchase Invoice is a copy, one way: nothing done to the copy changes it but its
-status (Copied once the copy is submitted, Partly Copied again once cancelled); staff re-check a draft copy here
+status (Copied once the copy is submitted, Needs Review once it is cancelled); staff re-check a draft copy here
 (Re-check), and make the copy again from here once it is cancelled or deleted.
 """
 
@@ -21,6 +21,7 @@ from ksef_bridge.purchase_invoice import (
 	NO_SUPPLIER,
 	NOT_COPIED,
 	PARTLY_COPIED,
+	RECHECKED,
 	get_current_purchase_invoice,
 	recheck_draft,
 	try_make,
@@ -99,9 +100,14 @@ class KSeFInvoice(Document):
 
 	def onload(self):
 		if self.purchase_invoice:
+			docstatus = frappe.db.get_value("Purchase Invoice", self.purchase_invoice, "docstatus")
+			self.set_onload("purchase_invoice_docstatus", docstatus)
+			# Re-check is offered to whoever may submit the draft, as it may submit it
 			self.set_onload(
-				"purchase_invoice_docstatus",
-				frappe.db.get_value("Purchase Invoice", self.purchase_invoice, "docstatus"),
+				"can_recheck",
+				docstatus == 0
+				and self.status in RECHECKED
+				and bool(frappe.has_permission("Purchase Invoice", "submit", doc=self.purchase_invoice)),
 			)
 
 	def validate(self):
@@ -183,7 +189,9 @@ def parse_again(name: str) -> None:
 	reasons = apply_xml(doc, read_xml(doc), company_nip)
 	if reasons and doc.status in ("New", NO_SUPPLIER, NOT_COPIED, PARTLY_COPIED, NEEDS_REVIEW):
 		doc.status, doc.status_reason = NEEDS_REVIEW, "\n".join(reasons)
-	elif doc.status == NEEDS_REVIEW:
+	elif doc.status == NEEDS_REVIEW and not doc.purchase_invoice:
+		# One whose copy was cancelled stays for a person (purchase_invoice.copy_cancelled): never New, which the
+		# connection's button would copy again
 		doc.status, doc.status_reason = "New", None
 	doc.flags.ignore_permissions = True
 	# Its copy may be deleted since: the link stays, as written when copying

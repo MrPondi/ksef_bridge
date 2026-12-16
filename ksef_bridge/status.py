@@ -174,34 +174,51 @@ def get_draft_purchase_invoices(company: str | None = None) -> dict:
 	The KSeF Invoices (of one Company, if given) whose Purchase Invoice is still a draft, so unfinished: one
 	that carries the KSeF number, docstatus 0, whoever made it (the app's draft short of lines, Partly Copied;
 	one made by hand from the KSeF Invoice; a Purchase Invoice staff made before the pull, Linked; an
-	amendment of a cancelled copy), the oldest first. Nothing for a user who can't read Purchase Invoices.
-	`{"count": n, "invoices": [{"ksef_invoice", "purchase_invoice", "status", "company", "supplier",
-	"invoice_number", "issue_date", "grand_total"}, ...]}`. The same as the Purchase Invoices whose docstatus is 0
-	and whose `ksef_number` is set. prestige_garden's workspace counts them: keep its name and keys.
+	amendment of a cancelled copy), the oldest first (by posting date, when KSeF received it). Only the
+	drafts the user may read, as the Purchase Invoice list shows them (roles and User Permissions, by
+	Company, Supplier or any other); the KSeF Invoice's status, number, date and total only where the user may
+	read it too (else None). `{"count": n, "invoices": [{"ksef_invoice", "purchase_invoice", "status",
+	"company", "supplier", "invoice_number", "issue_date", "grand_total"}, ...]}`. prestige_garden's workspace
+	counts them: keep its name and keys.
 	"""
 	if not frappe.has_permission("Purchase Invoice", "read"):
 		return {"count": 0, "invoices": []}
-	invoice = frappe.qb.DocType("KSeF Invoice")
-	draft = frappe.qb.DocType("Purchase Invoice")
-	query = (
-		frappe.qb.from_(invoice)
-		.inner_join(draft)
-		.on(draft.ksef_number == invoice.name)
-		.select(
-			invoice.name.as_("ksef_invoice"),
-			draft.name.as_("purchase_invoice"),
-			invoice.status,
-			invoice.company,
-			draft.supplier,
-			invoice.invoice_number,
-			invoice.issue_date,
-			invoice.grand_total,
-		)
-		.where(draft.docstatus == 0)
-		.orderby(invoice.permanent_storage_date)
-		.orderby(invoice.name)
-	)
+	filters = {"docstatus": 0, "ksef_number": ("is", "set")}
 	if company:
-		query = query.where(invoice.company == company)
-	invoices = query.run(as_dict=True)
-	return {"count": len(invoices), "invoices": invoices}
+		filters["company"] = company
+	drafts = frappe.get_list(
+		"Purchase Invoice",
+		filters=filters,
+		fields=["name", "ksef_number", "company", "supplier"],
+		order_by="posting_date asc, name asc",
+	)
+	if not drafts:
+		return {"count": 0, "invoices": []}
+	invoices = (
+		{
+			invoice.name: invoice
+			for invoice in frappe.get_list(
+				"KSeF Invoice",
+				filters={"name": ("in", [draft.ksef_number for draft in drafts])},
+				fields=["name", "status", "invoice_number", "issue_date", "grand_total"],
+			)
+		}
+		if frappe.has_permission("KSeF Invoice", "read")
+		else {}
+	)
+	rows = []
+	for draft in drafts:
+		invoice = invoices.get(draft.ksef_number) or frappe._dict()
+		rows.append(
+			frappe._dict(
+				ksef_invoice=draft.ksef_number,
+				purchase_invoice=draft.name,
+				status=invoice.status,
+				company=draft.company,
+				supplier=draft.supplier,
+				invoice_number=invoice.invoice_number,
+				issue_date=invoice.issue_date,
+				grand_total=invoice.grand_total,
+			)
+		)
+	return {"count": len(rows), "invoices": rows}

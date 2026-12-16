@@ -37,13 +37,13 @@ frappe.ui.form.on("Purchase Invoice", {
 								});
 							}
 						});
-				// Its lines may be copied again from the KSeF invoice, in place of those edited here
+				// Its lines, VAT rows and links may be copied again from the KSeF invoice, in place of those here
 				if (frm.is_dirty()) {
 					frappe.msgprint(__("Save or discard your changes first"));
 				} else {
 					frappe.confirm(
 						__(
-							"Re-check against the KSeF invoice? Complete, it is submitted as it is; else its lines are copied again from the KSeF invoice, with the Items as they are now, in place of these."
+							"Re-check this draft against the KSeF invoice? If it matches the KSeF invoice line by line, it is submitted as it is. Otherwise its lines and its VAT rows are copied again from the KSeF invoice, with the Items as they are now: whatever was changed by hand in them, links to Purchase Receipts and Purchase Orders included, is replaced."
 						),
 						recheck
 					);
