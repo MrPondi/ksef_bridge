@@ -49,7 +49,8 @@ re-checked or submitted). Staff make it again from the KSeF Invoice once its cop
 - **The seller's bank account** is compared with the Supplier's known ones and with the VAT white list, and
   what doesn't agree is said.
 
-Corrections, advance invoices and their settlements are left for a person (Needs Review) for now.
+Corrections, advance invoices and their settlements, and invoices priced gross (lines with a gross value and
+no net value), are left for a person (Needs Review) for now.
 """
 
 import re
@@ -301,8 +302,35 @@ def check_copyable(doc, connection) -> None:
 				"make the Purchase Invoice by hand"
 			).format(doc.invoice_type)
 		)
+	if gross := [line for line in doc.items if is_priced_gross(line)]:
+		raise DraftError(describe_priced_gross(gross))
 	if not connection.input_vat_account:
 		raise DraftError(_("The KSeF Connection has no input VAT account"))
+
+
+def is_priced_gross(line) -> bool:
+	"""
+	Whether a line is priced gross (the gross method, art. 106e ust. 7-8): its gross value (P_11A), and no net
+	value (P_11). Told by the amounts, not by None: read from the database, a value the XML hasn't is 0
+	"""
+	return bool(flt(line.gross_amount)) and not flt(line.net_amount)
+
+
+def describe_priced_gross(lines: list) -> str:
+	"""
+	Why an invoice priced gross isn't copied: a Purchase Invoice's rates are net, and its lines give none
+	"""
+	numbers = ", ".join(str(line.line_no or line.idx) for line in lines)
+	which = (
+		_("lines {0} give their gross value").format(numbers)
+		if len(lines) > 1
+		else _("line {0} gives its gross value").format(numbers)
+	)
+	return _(
+		"The invoice is priced gross ({0}, P_11A, and no net value, P_11), and invoices priced gross aren't copied "
+		"for now, as a Purchase Invoice's rates are net: make the Purchase Invoice by hand, from the invoice's "
+		"net and VAT by rate, with its number as the Supplier Invoice No, and Make Purchase Invoice links it"
+	).format(which)
 
 
 @dataclass
@@ -1064,11 +1092,13 @@ def get_order_rows(filters: dict) -> list:
 
 
 def get_net_amount(line) -> float:
-	if line.net_amount is not None and (line.net_amount or not line.gross_amount):
-		return flt(line.net_amount)
-	if line.gross_amount and line.vat_amount is not None:
-		return flt(line.gross_amount) - flt(line.vat_amount)
-	raise DraftError(_("Line {0} gives no net value").format(line.line_no or line.idx))
+	"""
+	A line's net value (P_11). A line priced gross gives none: `check_copyable` keeps its invoice from being
+	copied, and it is refused here all the same
+	"""
+	if is_priced_gross(line):
+		raise DraftError(describe_priced_gross([line]))
+	return flt(line.net_amount)
 
 
 def find_item(supplier: str, line) -> str | None:

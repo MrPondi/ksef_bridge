@@ -2249,3 +2249,130 @@ class TestStatusOfTheCopy(PurchaseInvoiceTestCase):
 			],
 			[copy.name],
 		)
+
+
+# The invoice's lines priced gross (the gross method): P_9B and P_11A, no P_9A or P_11; 191.63 and 99.90 gross
+# by rate, as P_13_x and P_14_x say
+PRICED_GROSS = (
+	("<P_9A>45.90</P_9A>\n      <P_11>91.80</P_11>", "<P_9B>56.46</P_9B>\n      <P_11A>112.91</P_11A>"),
+	("<P_9A>18.50</P_9A>\n      <P_11>92.50</P_11>", "<P_9B>19.98</P_9B>\n      <P_11A>99.90</P_11A>"),
+	("<P_9A>64.00</P_9A>\n      <P_11>64.00</P_11>", "<P_9B>78.72</P_9B>\n      <P_11A>78.72</P_11A>"),
+)
+PRICED_GROSS_REASON = (
+	"The invoice is priced gross (lines 1, 2, 3 give their gross value, P_11A, and no net value"
+)
+
+
+class TestPricedGross(PurchaseInvoiceTestCase):
+	"""
+	An invoice priced gross (lines with a gross value and no net value) isn't copied: Needs Review, saying so,
+	in every path, whether its lines are read as parsed (None) or from the database (0)
+	"""
+
+	def setUp(self):
+		super().setUp()
+		self.connection = make_connection(make_invoices=True)
+		make_items()
+		make_bank_account()
+
+	def store_priced_gross(self):
+		return self.store_changed(*PRICED_GROSS)
+
+	def assertNeedsReview(self, name):
+		values = frappe.db.get_value(
+			"KSeF Invoice", name, ["status", "status_reason", "purchase_invoice"], as_dict=True
+		)
+		self.assertEqual(values.status, "Needs Review", values.status_reason)
+		self.assertTrue(values.status_reason.startswith(PRICED_GROSS_REASON), values.status_reason)
+		self.assertIsNone(values.purchase_invoice)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": name}))
+
+	def test_a_line_read_from_the_database_is_still_priced_gross(self):
+		# As parsed, an amount the XML hasn't is None; read from the database, it is 0
+		for net, vat in ((None, None), (0, 0), (0, 21.11)):
+			line = frappe._dict(line_no=1, net_amount=net, gross_amount=112.91, vat_amount=vat)
+			self.assertTrue(purchase_invoice.is_priced_gross(line))
+			self.assertRaisesRegex(
+				purchase_invoice.DraftError,
+				"line 1 gives its gross value",
+				purchase_invoice.get_net_amount,
+				line,
+			)
+		# A line of its net value, gross or not, and a line of no value, are not
+		for net, gross in ((91.8, None), (91.8, 112.91), (0, 0), (None, None)):
+			line = frappe._dict(line_no=1, net_amount=net, gross_amount=gross)
+			self.assertFalse(purchase_invoice.is_priced_gross(line))
+			self.assertEqual(purchase_invoice.get_net_amount(line), net or 0)
+
+	def test_it_needs_review_and_is_not_tried_again(self):
+		invoice = self.store_priced_gross()
+		self.assertNeedsReview(invoice.name)
+		reloaded = frappe.get_doc("KSeF Invoice", invoice.name)
+		self.assertEqual([line.net_amount for line in reloaded.items], [0, 0, 0])
+
+		modified = frappe.db.get_value("KSeF Invoice", invoice.name, "modified")
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		purchase_invoice.pick_up_waiting()
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "modified"), modified)
+
+	def test_picked_up_for_a_new_supplier_from_the_database_it_needs_review(self):
+		frappe.db.set_value("Supplier", SUPPLIER, "tax_id", None)
+		invoice = self.store_priced_gross()
+		self.assertEqual(invoice.status, "No Supplier")
+		frappe.db.set_value("Supplier", SUPPLIER, "tax_id", SELLER_NIP)
+		# Read from the database: its lines' net values are 0, not None
+		purchase_invoice.pick_up_seller(SELLER_NIP)
+		self.assertNeedsReview(invoice.name)
+
+	def test_made_by_hand_it_needs_review_and_a_purchase_invoice_entered_by_hand_is_linked(self):
+		self.connection.db_set("draft_purchase_invoices", 0)
+		invoice = self.store_priced_gross()
+		self.assertEqual(invoice.status, "New")
+		result = ksef_invoice.make_purchase_invoice(invoice.name)
+		self.assertIsNone(result["purchase_invoice"])
+		self.assertEqual(result["status"], "Needs Review")
+		self.assertTrue(result["reason"].startswith(PRICED_GROSS_REASON), result["reason"])
+		self.assertNeedsReview(invoice.name)
+
+		# Staff enter it by hand, with its number: the button links it
+		by_hand = frappe.get_doc(
+			{
+				"doctype": "Purchase Invoice",
+				"company": COMPANY,
+				"supplier": SUPPLIER,
+				"bill_no": invoice.invoice_number,
+				"set_posting_time": 1,
+				"posting_date": "2026-12-13",
+				"items": [{"item_code": ITEMS["SEK-PRO-200"], "qty": 1, "rate": 64}],
+			}
+		).insert()
+		result = ksef_invoice.make_purchase_invoice(invoice.name)
+		self.assertEqual((result["status"], result["purchase_invoice"]), ("Linked", by_hand.name))
+
+	def test_a_draft_made_before_is_not_rechecked(self):
+		self.connection.db_set("draft_purchase_invoices", 0)
+		invoice = self.store_priced_gross()
+		# A draft made by hand from it before invoices priced gross were refused
+		draft = frappe.get_doc(
+			{
+				"doctype": "Purchase Invoice",
+				"company": COMPANY,
+				"supplier": SUPPLIER,
+				"bill_no": invoice.invoice_number,
+				"ksef_number": invoice.name,
+				"set_posting_time": 1,
+				"posting_date": "2026-12-13",
+				"items": [{"item_code": ITEMS["SEK-PRO-200"], "qty": 1, "rate": 78.72}],
+			}
+		).insert()
+		invoice.db_set(
+			{"status": "Copied", "status_reason": "Copied as a draft", "purchase_invoice": draft.name}
+		)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"isn't re-checked: finish .* by hand. The invoice is priced gross",
+			ksef_invoice.recheck,
+			invoice.name,
+		)
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", draft.name, "docstatus"), 0)
