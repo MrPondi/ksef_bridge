@@ -1231,10 +1231,15 @@ def get_enabled_items(names: list[str]) -> set[str]:
 
 def normalise_bill_no(value) -> str:
 	"""
-	An invoice number without case, spaces or separators, its runs of letters and of digits kept apart:
-	"FV/12/2026", "fv 12-2026" and "FV12/2026" are one number, "FV/1/22026" another
+	An invoice number without case, spaces, separators or leading zeros, its runs of letters and of digits kept
+	apart: "FV/12/2026", "fv 12-2026", "FV12/2026" and "FV/012/2026" are one number, "FV/1/22026" and
+	"FV/120/2026" others. Loose on purpose: a number written another way by hand is found, which only ever makes
+	nothing (Needs Review), never a second booking.
 	"""
-	return "/".join(re.findall(r"[^\W\d_]+|\d+", cstr(value).casefold()))
+	return "/".join(
+		run.lstrip("0") or "0" if run.isdigit() else run
+		for run in re.findall(r"[^\W\d_]+|\d+", cstr(value).casefold())
+	)
 
 
 def find_purchase_invoices_by_number(doc, supplier: str) -> list:
@@ -1254,7 +1259,8 @@ def find_purchase_invoices_by_number(doc, supplier: str) -> list:
 		"is_return": 0,
 		"bill_no": ("is", "set"),
 	}
-	# Only those that have the number's longest run of digits are read
+	# Only those that have the number's longest run of digits are read: without its leading zeros, it is in
+	# every bill_no written with them
 	if digits := max(re.findall(r"\d+", number), key=len, default=None):
 		filters["bill_no"] = ("like", f"%{digits}%")
 	return [

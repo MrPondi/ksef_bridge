@@ -1359,8 +1359,44 @@ class TestDrafts(PurchaseInvoiceTestCase):
 			" FV / 12 / 2026 ",
 		):
 			self.assertEqual(normalise(written), "fv/12/2026", written)
-		self.assertNotEqual(normalise("FV/1/22026"), normalise("FV/12/2026"))
-		self.assertNotEqual(normalise("FV/012/2026"), normalise("FV/12/2026"))
+		# Nor leading zeros, in any run of digits
+		for written in ("FV/012/2026", "FV/0012/02026", "fv 12 2026"):
+			self.assertEqual(normalise(written), "fv/12/2026", written)
+		self.assertEqual(normalise("FV/0/2026"), normalise("FV/000/2026"))
+		# What must still differ
+		for written in ("FV/1/22026", "FV/120/2026", "FV/1/2026", "FV/102/2026", "FV/0/122026"):
+			self.assertNotEqual(normalise(written), normalise("FV/12/2026"), written)
+		self.assertNotEqual(normalise("FV/0/12"), normalise("FV/12"))
+
+	def test_a_purchase_invoice_entered_by_hand_is_found_without_its_leading_zeros(self):
+		make_items()
+		make_bank_account()
+		# Typed with a leading zero KSeF's number hasn't: not 10, nor 11
+		self.make_by_hand_elsewhere("FV/D40A2D/10")
+		self.make_by_hand_elsewhere("FV/D040A2D/11")
+		by_hand = self.make_by_hand_elsewhere("FV/D040A2D/01")
+		invoice = self.store()
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+	def test_a_purchase_invoice_entered_by_hand_is_found_without_the_ksef_numbers_leading_zeros(self):
+		make_items()
+		make_bank_account()
+		self.make_by_hand_elsewhere("FV/D40A2D/120")
+		by_hand = self.make_by_hand_elsewhere("FV/D40A2D/12")
+		# KSeF's number has the leading zero the one typed by hand hasn't
+		xml = read_xml(VAT).replace(b"<P_2>FV/D40A2D/1</P_2>", b"<P_2>FV/D40A2D/012</P_2>")
+		invoice = self.store(VAT, xml=xml, invoiceNumber="FV/D40A2D/012")
+		invoice.reload()
+		self.assertEqual(invoice.invoice_number, "FV/D40A2D/012")
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
 
 
 class TestUnits(PurchaseInvoiceTestCase):
