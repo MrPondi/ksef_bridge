@@ -4,6 +4,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from ksef_bridge import purchase_invoice
+from ksef_bridge.ksef_bridge.doctype.ksef_connection import ksef_connection
 from ksef_bridge.ksef_bridge.doctype.ksef_invoice import ksef_invoice
 from ksef_bridge.patches import supplier_decides
 from ksef_bridge.store import store_invoice
@@ -53,6 +54,9 @@ class PurchaseInvoiceTestCase(IntegrationTestCase):
 		self.enqueue = self.patch(frappe, "enqueue")
 		# The site may ask the VAT white list (its site config's integrations_live): it is mocked
 		self.integrations_live = self.patch(purchase_invoice, "integrations_live", return_value=True)
+		# The tests' connection is on DEMO, which makes Purchase Invoices only on a site in developer mode: the
+		# test site is taken to be one, and the tests of the rule say otherwise
+		self.developer_mode = self.patch(purchase_invoice, "developer_mode", return_value=True)
 
 	def patch(self, target, attribute, **kwargs):
 		patcher = patch.object(target, attribute, **kwargs)
@@ -403,6 +407,79 @@ class TestMaking(PurchaseInvoiceTestCase):
 		):
 			invoice = self.store()
 		self.assertNotMade(invoice, "ERPNext refused it: The period is closed")
+
+
+class TestOnlyProd(PurchaseInvoiceTestCase):
+	"""
+	Only a PROD connection's invoices go into the books, but on a site in developer mode: DEMO's are stored only
+	"""
+
+	def setUp(self):
+		super().setUp()
+		self.connection = make_connection(make_invoices=True)
+		make_items()
+		make_bank_account()
+		self.developer_mode.return_value = False
+
+	def assertNotCopied(self, invoice):
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("New", None))
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+	def test_a_demo_connection_makes_none_outside_developer_mode(self):
+		invoice = self.store()
+		self.assertNotCopied(invoice)
+		# No path copies it: the jobs, the connection's button, the KSeF Invoice's button
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		purchase_invoice.make_each([invoice.name])
+		self.assertNotCopied(invoice)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"on DEMO makes no Purchase Invoices",
+			ksef_invoice.make_purchase_invoice,
+			invoice.name,
+		)
+		self.assertNotCopied(invoice)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"on DEMO makes no Purchase Invoices",
+			ksef_connection.make_purchase_invoices,
+			self.connection.name,
+		)
+		# Nor may it be ticked
+		connection = frappe.get_doc("KSeF Connection", self.connection.name)
+		connection.sync_from = "2026-12-02"
+		self.assertRaisesRegex(frappe.ValidationError, "on DEMO makes no Purchase Invoices", connection.save)
+		connection.reload()
+		connection.draft_purchase_invoices = 0
+		connection.save()
+
+		# In developer mode it does
+		self.developer_mode.return_value = True
+		connection.draft_purchase_invoices = 1
+		connection.save()
+		purchase_invoice.make_waiting(self.connection.name)
+		invoice.reload()
+		self.assertEqual(invoice.status, "Copied")
+
+	def test_a_draft_of_a_demo_invoice_isnt_re_checked_outside_developer_mode(self):
+		self.developer_mode.return_value = True
+		self.connection.db_set("draft_purchase_invoices", 0)
+		invoice = self.store()
+		draft = ksef_invoice.make_purchase_invoice(invoice.name)["purchase_invoice"]
+		self.developer_mode.return_value = False
+		self.assertRaisesRegex(
+			frappe.ValidationError, "on DEMO makes no Purchase Invoices", ksef_invoice.recheck, invoice.name
+		)
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", draft, "docstatus"), 0)
+
+	def test_a_prod_connection_makes_them(self):
+		self.connection.db_set("environment", "PROD")
+		invoice = self.store()
+		invoice.reload()
+		self.assertEqual(invoice.status, "Copied")
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", invoice.purchase_invoice, "docstatus"), 1)
 
 
 class TestTryingAgain(PurchaseInvoiceTestCase):

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
-from frappe.utils import cstr, get_system_timezone
+from frappe.utils import cint, cstr, get_system_timezone
 
 # The site config's switch every app of the bench checks before it calls an outside service
 INTEGRATIONS_LIVE = "integrations_live"
@@ -37,6 +37,14 @@ def integrations_live() -> bool:
 	if isinstance(value, bool):
 		return value
 	return cstr(value).strip().lower() in INTEGRATIONS_ON
+
+
+def developer_mode() -> bool:
+	"""
+	Whether the site is in developer mode, as Frappe reads it (`frappe.conf`): a development site, never
+	production
+	"""
+	return bool(cint(frappe.conf.get("developer_mode")))
 
 
 def read_site_config() -> dict:

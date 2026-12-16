@@ -49,6 +49,9 @@ re-checked or submitted). Staff make it again from the KSeF Invoice once its cop
 - **The seller's bank account** is compared with the Supplier's known ones and with the VAT white list, and
   what doesn't agree is said.
 
+Only a PROD connection's invoices are copied, but on a site in developer mode (the owner's rule): DEMO's have no
+legal effect, and are pulled and stored only.
+
 Corrections, advance invoices and their settlements, and invoices priced gross (lines with a gross value and
 no net value), are left for a person (Needs Review) for now.
 """
@@ -64,11 +67,21 @@ from frappe.model.meta import get_field_precision
 from frappe.utils import cint, cstr, flt, getdate, strip_html, today
 
 from ksef_bridge.units import UnitNotFound, find_unit, get_item_units
-from ksef_bridge.utils import TRANSIENT_ERRORS, IntegrationsOff, integrations_live, normalise_nip, skipped
+from ksef_bridge.utils import (
+	TRANSIENT_ERRORS,
+	IntegrationsOff,
+	developer_mode,
+	integrations_live,
+	normalise_nip,
+	skipped,
+)
 from ksef_bridge.white_list import is_account_on_white_list, normalise_account
 
 KSEF_INVOICE = "KSeF Invoice"
 CONNECTION = "KSeF Connection"
+# The KSeF environment whose invoices have legal effect: the only one whose invoices go into the books, but on a
+# site in developer mode
+PROD = "PROD"
 DRAFTABLE_TYPES = ("VAT", "UPR")
 # A difference between the Purchase Invoice's totals and the invoice's that is worth a word
 TOTAL_TOLERANCE = 0.005
@@ -112,12 +125,30 @@ def process_stored_invoice(doc) -> None:
 		try_make(doc)
 
 
+def may_make_purchase_invoices(environment: str | None) -> bool:
+	"""
+	Whether a connection of this KSeF environment makes Purchase Invoices (the owner's rule): PROD always, any
+	other only on a site in developer mode. DEMO's invoices have no legal effect, and anyone (a real supplier
+	trying its own integration) may send one to the company's real NIP: they are pulled and stored, but never
+	copied into a production site's books.
+	"""
+	return environment == PROD or developer_mode()
+
+
+def describe_not_prod(environment: str | None) -> str:
+	return _(
+		"A KSeF Connection on {0} makes no Purchase Invoices, as the site isn't in developer mode: only PROD's "
+		"invoices have legal effect and go into the books. {0}'s are pulled and stored all the same."
+	).format(environment or _("no environment"))
+
+
 def try_make(doc, by_hand: bool = False) -> str | None:
 	"""
 	Copy a KSeF Invoice into its Purchase Invoice (or link the one made by hand): submitted when made on its
 	own, a draft when `by_hand`. One whose seller is no one Supplier is No Supplier; one that couldn't be
 	submitted, made on its own, is Not Copied; one that can't be copied is Needs Review; each with the reason.
-	An ignored one stays ignored, and one set aside (Storing Failed) is stored in full first. Made on its own,
+	An ignored one stays ignored, and one set aside (Storing Failed) is stored in full first. One of a connection
+	that isn't on PROD is copied only on a site in developer mode (by hand, refused). Made on its own,
 	only one still waiting (New, No Supplier, Not Copied) is made: another worker may have made it since it was
 	listed.
 	"""
@@ -136,6 +167,12 @@ def try_make(doc, by_hand: bool = False) -> str | None:
 	if doc.status in (IGNORED, STORING_FAILED):
 		return None
 	if not by_hand and not is_to_make(doc):
+		return None
+	environment = frappe.db.get_value(CONNECTION, doc.ksef_connection, "environment")
+	if not may_make_purchase_invoices(environment):
+		# Stored, never copied into the books: DEMO's invoices on a production site
+		if by_hand:
+			frappe.throw(describe_not_prod(environment))
 		return None
 	savepoint = "ksef_make_purchase_invoice"
 	frappe.db.savepoint(savepoint)
@@ -435,6 +472,8 @@ def recheck_draft(doc) -> dict:
 	draft = frappe.get_doc("Purchase Invoice", draft_name)
 	draft.check_permission("submit")
 	connection = frappe.get_doc(CONNECTION, doc.ksef_connection)
+	if not may_make_purchase_invoices(connection.environment):
+		frappe.throw(describe_not_prod(connection.environment))
 	try:
 		check_copyable(doc, connection)
 		matched = match_lines(doc, draft.supplier)
