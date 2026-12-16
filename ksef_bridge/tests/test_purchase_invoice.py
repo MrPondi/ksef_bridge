@@ -433,6 +433,35 @@ class TestMaking(PurchaseInvoiceTestCase):
 			self.make_booked_by_hand(bill_no="other").name,
 		)
 
+	def test_whoever_may_write_the_purchase_invoice_may_link_it(self):
+		make_items()
+		make_bank_account()
+		by_hand = self.make_booked_by_hand()
+		invoice = self.store()
+		self.assertBookedByHand(invoice, by_hand)
+		manager = make_user("ksef-link-manager@example.com", "Accounts Manager")
+		check = frappe.permissions.has_controller_permissions
+
+		def not_this_one(doc, ptype, user=None, debug=False):
+			# As a rule of the document's would (if owner, a User Permission): read, but not write, this one
+			if doc.doctype == "Purchase Invoice" and doc.name == by_hand.name and ptype == "write":
+				return False
+			return check(doc, ptype, user=user, debug=debug)
+
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		frappe.set_user(manager)
+		with patch("frappe.permissions.has_controller_permissions", side_effect=not_this_one):
+			self.assertTrue(frappe.has_permission("Purchase Invoice", "write"))
+			self.assertRaises(
+				frappe.PermissionError, ksef_invoice.link_purchase_invoice, invoice.name, by_hand.name
+			)
+		frappe.set_user("Administrator")
+		self.assertBookedByHand(invoice, by_hand)
+		frappe.set_user(manager)
+		ksef_invoice.link_purchase_invoice(invoice.name, by_hand.name)
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "Linked")
+
 	def test_one_as_in_ksef_is_linked_saying_so(self):
 		make_items()
 		make_bank_account()

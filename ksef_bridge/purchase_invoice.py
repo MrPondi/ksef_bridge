@@ -1342,7 +1342,8 @@ def link_by_hand(doc, name: str) -> dict:
 	"""
 	purchase_invoice = frappe.get_doc("Purchase Invoice", name)
 	purchase_invoice.check_permission("read")
-	frappe.has_permission("Purchase Invoice", "write", throw=True)
+	# Of this one: a rule such as "if owner" or a User Permission is the document's, not the doctype's
+	purchase_invoice.check_permission("write")
 	environment = frappe.db.get_value(CONNECTION, doc.ksef_connection, "environment")
 	if not may_make_purchase_invoices(environment):
 		frappe.throw(describe_not_prod(environment))
