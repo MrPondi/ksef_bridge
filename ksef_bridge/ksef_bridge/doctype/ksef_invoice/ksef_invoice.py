@@ -6,8 +6,9 @@ An invoice KSeF holds with the company as the buyer, named by its KSeF number: w
 rate and extra data, and its XML attached unchanged. Only the pull makes them, and nobody edits them: they are
 what KSeF holds. One the pull couldn't store is Storing Failed: Store Again stores it in full, once the cause
 is fixed. One whose seller is no one Supplier is No Supplier, and is copied into no Purchase Invoice until a
-Supplier has its NIP. Its Purchase Invoice is a copy, one way: nothing done to the copy changes it, and staff
-make the copy again from here once it is cancelled or deleted.
+Supplier has its NIP. Its Purchase Invoice is a copy, one way: nothing done to the copy changes it but its
+status (Copied once the copy is submitted, Partly Copied again once cancelled); staff re-check a draft copy here
+(Re-check), and make the copy again from here once it is cancelled or deleted.
 """
 
 import frappe
@@ -21,6 +22,7 @@ from ksef_bridge.purchase_invoice import (
 	NOT_COPIED,
 	PARTLY_COPIED,
 	get_current_purchase_invoice,
+	recheck_draft,
 	try_make,
 )
 from ksef_bridge.store import STORING_FAILED, apply_xml, read_xml
@@ -123,6 +125,18 @@ def make_purchase_invoice(name: str) -> dict:
 	purchase_invoice = try_make(doc, by_hand=True)
 	doc.reload()
 	return {"purchase_invoice": purchase_invoice, "status": doc.status, "reason": doc.status_reason}
+
+
+@frappe.whitelist(methods=["POST"])
+def recheck(name: str) -> dict:
+	"""
+	Re-check a KSeF Invoice's draft copy (Partly Copied, or made by hand) in place, once staff have fixed in
+	ERPNext's data what kept it a draft: submitted when complete, else its lines copied again and saved, with
+	why. Whoever may submit the draft may (its status is written past the KSeF Invoice's permissions).
+	"""
+	doc = frappe.get_doc("KSeF Invoice", name)
+	doc.check_permission("read")
+	return recheck_draft(doc)
 
 
 @frappe.whitelist(methods=["POST"])
