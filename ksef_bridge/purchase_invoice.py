@@ -1277,7 +1277,8 @@ def check_booked_by_hand(doc, supplier: str) -> None:
 	DraftError when the Supplier has a Purchase Invoice of the invoice's number that isn't cancelled: one staff
 	made by hand may be this invoice, booked already, so no copy is made (it would be booked twice), and it isn't
 	linked on its own (the owner's rule: the app links a KSeF Invoice only to a copy it made). A person links it
-	from the KSeF Invoice (`link_by_hand`), or ignores this one.
+	from the KSeF Invoice (`link_by_hand`), or ignores this one. A plain read, in the transaction's snapshot: one a
+	person saves while the copy is being made isn't seen (CLAUDE.md, Gotchas).
 	"""
 	found = find_purchase_invoices_by_number(doc, supplier)
 	if len(found) > 1:

@@ -41,8 +41,9 @@ def integrations_live() -> bool:
 
 def developer_mode() -> bool:
 	"""
-	Whether the site is in developer mode, as Frappe reads it (`frappe.conf`): a development site, never
-	production
+	Whether the site is in developer mode, as Frappe reads it (`frappe.conf`, the site config merged over the
+	bench's `common_site_config.json`, so a bench-wide `developer_mode` counts for every site of the bench): a
+	development site, never production
 	"""
 	return bool(cint(frappe.conf.get("developer_mode")))
 
