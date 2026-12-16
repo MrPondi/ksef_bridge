@@ -1080,9 +1080,21 @@ class TestDrafts(PurchaseInvoiceTestCase):
 		self.assertTrue(
 			any("its due date is the issue date" in comment for comment in self.get_comments(draft.name))
 		)
+		# Re-check doesn't submit it with the date the app chose
+		result = ksef_invoice.recheck(invoice.name)
+		self.assertEqual((result["status"], result["docstatus"]), ("Copied", 0))
+		self.assertIn("Its due date is still the issue date, 2026-12-13", result["reason"])
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", draft.name, "docstatus"), 0)
+		# Once corrected, it is
+		draft.reload()
+		# As the form does: its one payment schedule row follows the due date, which ERPNext sets from it
 		draft.due_date = "2026-12-20"
+		draft.payment_schedule[0].due_date = "2026-12-20"
 		draft.save()
-		draft.submit()
+		result = ksef_invoice.recheck(invoice.name)
+		self.assertEqual((result["status"], result["docstatus"]), ("Copied", 1))
+		draft.reload()
+		self.assertEqual(str(draft.due_date), "2026-12-20")
 		self.assertCopySubmitted(invoice, draft)
 
 	def test_no_path_on_its_own_leaves_a_draft_when_the_submit_fails_unforeseen(self):

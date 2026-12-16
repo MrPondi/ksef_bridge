@@ -49,7 +49,8 @@ re-checked or submitted). Staff make it again from the KSeF Invoice once its cop
 - **Dates:** `bill_date` is the issue date; the posting date is when KSeF gave the invoice its number (when
   the company received it, which is when its VAT may be deducted); the due date is the invoice's. One due
   before its issue date, which a Purchase Invoice can't be, is for a person (Needs Review): made by hand, due
-  on its issue date, said, for them to correct.
+  on its issue date, said, for them to correct; Re-check doesn't submit it while it is still due on its
+  issue date (`check_due_date_set`).
 - **The seller's bank account** is compared with the Supplier's known ones and with the VAT white list, and
   what doesn't agree is said.
 
@@ -560,7 +561,9 @@ def recheck_lines(
 	KSeF Invoice's status and reason then. DraftError, for the caller to roll back, when no line matches now.
 	"""
 	supplier = draft.supplier
-	others = [note for note in (check_currency(doc), bank_account_check) if note]
+	others = [
+		note for note in (check_currency(doc), bank_account_check, check_due_date_set(doc, draft)) if note
+	]
 
 	if not compare_with_ksef(doc, connection, draft):
 		# Completed by hand, as the KSeF invoice is: submitted as it is, its lines staff's
@@ -747,6 +750,24 @@ def describe_due_date_set(doc) -> str:
 	return _(
 		"The invoice's due date, {0}, is before its issue date, {1}, which a Purchase Invoice can't have: its due "
 		"date is the issue date, {1}. Correct it if need be."
+	).format(getdate(doc.due_date), getdate(doc.issue_date))
+
+
+def check_due_date_set(doc, draft) -> str | None:
+	"""
+	What is said of a draft whose due date is still the issue date the app gave it, as the invoice is due before
+	it was issued: a date the app chose, never submitted on a re-check. Staff set the due date, or submit it as it
+	is.
+	"""
+	if (
+		not is_due_before_issue(doc)
+		or not draft.due_date
+		or getdate(draft.due_date) != getdate(doc.issue_date)
+	):
+		return None
+	return _(
+		"Its due date is still the issue date, {1}, which the app gave it, as the invoice's due date, {0}, is before "
+		"its issue date: set its due date, then re-check it, or submit it as it is if the issue date is right"
 	).format(getdate(doc.due_date), getdate(doc.issue_date))
 
 
