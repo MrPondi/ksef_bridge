@@ -23,6 +23,7 @@ from ksef_bridge.purchase_invoice import (
 	PARTLY_COPIED,
 	RECHECKED,
 	get_current_purchase_invoice,
+	may_submit,
 	recheck_draft,
 	try_make,
 )
@@ -107,7 +108,7 @@ class KSeFInvoice(Document):
 				"can_recheck",
 				docstatus == 0
 				and self.status in RECHECKED
-				and bool(frappe.has_permission("Purchase Invoice", "submit", doc=self.purchase_invoice)),
+				and may_submit(self.purchase_invoice),
 			)
 
 	def validate(self):

@@ -553,7 +553,7 @@ def compare_with_ksef(doc, connection, draft) -> list[str]:
 	for position, line in enumerate(lines):
 		expected = line.item if line.item in picked else find_item(draft.supplier, line)
 		reasons = {}
-		for row in unused:
+		for row in list(unused):
 			reasons[row.name] = describe_row_mismatch(doc, draft, line, row, expected)
 			if not reasons[row.name]:
 				unused.remove(row)
@@ -1561,7 +1561,7 @@ def show_ksef_invoice(doc, method=None) -> None:
 			"reason": invoice.status_reason,
 			# Offered to whoever may submit it, as Re-check may
 			"recheck": invoice.status in RECHECKED
-			and bool(frappe.has_permission("Purchase Invoice", "submit", doc=doc)),
+			and may_submit(doc),
 		},
 	)
 
@@ -1596,3 +1596,9 @@ def warn_of_a_difference_from_ksef(doc, method=None) -> None:
 		return
 	if notes := check_totals(invoice, doc):
 		frappe.msgprint("<br>".join(notes), title=_("Not as in KSeF"), indicator="orange")
+
+
+def may_submit(purchase_invoice) -> bool:
+	"""Whether the user may submit a Purchase Invoice (a document or its name), and so Re-check its draft"""
+	allowed = frappe.has_permission("Purchase Invoice", "submit", doc=purchase_invoice)
+	return bool(allowed)
