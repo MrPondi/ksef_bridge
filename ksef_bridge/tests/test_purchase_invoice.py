@@ -4,7 +4,7 @@ import frappe
 from erpnext.accounts.doctype.purchase_invoice.purchase_invoice import make_debit_note
 from frappe.tests import IntegrationTestCase
 
-from ksef_bridge import purchase_invoice
+from ksef_bridge import purchase_invoice, status
 from ksef_bridge.ksef_bridge.doctype.ksef_connection import ksef_connection
 from ksef_bridge.ksef_bridge.doctype.ksef_invoice import ksef_invoice
 from ksef_bridge.patches import supplier_decides
@@ -661,15 +661,26 @@ class TestOnlyProd(PurchaseInvoiceTestCase):
 		# Nor may it be ticked
 		connection = frappe.get_doc("KSeF Connection", self.connection.name)
 		connection.sync_from = "2026-12-02"
-		self.assertRaisesRegex(frappe.ValidationError, "on DEMO makes no Purchase Invoices", connection.save)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"on DEMO makes no Purchase Invoices.*Untick Make Purchase Invoices to save",
+			connection.save,
+		)
+		# The connection says why its invoices stay New, until it is unticked
 		connection.reload()
+		self.assertIn(
+			{"level": "warning", "code": "purchase_invoices_not_prod"},
+			[{"level": a["level"], "code": a["code"]} for a in status.get_alerts(connection)],
+		)
 		connection.draft_purchase_invoices = 0
 		connection.save()
+		self.assertNotIn("purchase_invoices_not_prod", [a["code"] for a in status.get_alerts(connection)])
 
 		# In developer mode it does
 		self.developer_mode.return_value = True
 		connection.draft_purchase_invoices = 1
 		connection.save()
+		self.assertNotIn("purchase_invoices_not_prod", [a["code"] for a in status.get_alerts(connection)])
 		purchase_invoice.make_waiting(self.connection.name)
 		invoice.reload()
 		self.assertEqual(invoice.status, "Copied")

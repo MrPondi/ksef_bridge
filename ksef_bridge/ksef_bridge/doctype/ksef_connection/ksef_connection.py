@@ -56,7 +56,15 @@ class KSeFConnection(Document):
 		self.read_token()
 		if self.draft_purchase_invoices and not may_make_purchase_invoices(self.environment):
 			# DEMO's invoices into the books: only on a development site
-			frappe.throw(describe_not_prod(self.environment), title=_("Make Purchase Invoices"))
+			frappe.throw(
+				" ".join(
+					[
+						describe_not_prod(self.environment),
+						_("Untick Make Purchase Invoices to save this connection."),
+					]
+				),
+				title=_("Make Purchase Invoices"),
+			)
 		if self.input_vat_account:
 			account_company = frappe.db.get_value("Account", self.input_vat_account, "company")
 			if account_company != self.company:
