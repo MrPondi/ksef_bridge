@@ -141,6 +141,7 @@ frappe.ui.form.on("KSeF Invoice", {
 								filters: {
 									company: frm.doc.company,
 									docstatus: ["<", 2],
+									is_return: 0,
 									ksef_number: ["is", "not set"],
 								},
 							}),

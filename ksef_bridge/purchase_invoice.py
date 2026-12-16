@@ -1240,7 +1240,9 @@ def normalise_bill_no(value) -> str:
 def find_purchase_invoices_by_number(doc, supplier: str) -> list:
 	"""
 	The Supplier's Purchase Invoices that aren't cancelled and have the invoice's number as their bill_no, case,
-	spaces and separators aside: made by hand, before the KSeF invoice was pulled, or another KSeF invoice's
+	spaces and separators aside: made by hand, before the KSeF invoice was pulled, or another KSeF invoice's.
+	Returns (debit notes) aren't: ERPNext gives one its invoice's bill_no, and it is that invoice's, not one of its
+	own.
 	"""
 	number = normalise_bill_no(doc.invoice_number)
 	if not number:
@@ -1249,6 +1251,7 @@ def find_purchase_invoices_by_number(doc, supplier: str) -> list:
 		"company": doc.company,
 		"supplier": supplier,
 		"docstatus": ("<", 2),
+		"is_return": 0,
 		"bill_no": ("is", "set"),
 	}
 	# Only those that have the number's longest run of digits are read
@@ -1328,7 +1331,8 @@ def link_by_hand(doc, name: str) -> dict:
 	links one only to a copy it made): the Purchase Invoice is given the KSeF number, and is otherwise left as it
 	is. What differs from KSeF (the totals, the Supplier, the bill number, the currency) and what is amiss with
 	the bank account are the KSeF Invoice's reason and a comment on the Purchase Invoice. Refused while the KSeF
-	Invoice has a copy, and for a Purchase Invoice cancelled, of another company, or of another KSeF number.
+	Invoice has a copy, and for a Purchase Invoice cancelled, a return, of another company, or of another KSeF
+	number.
 	"""
 	purchase_invoice = frappe.get_doc("Purchase Invoice", name)
 	purchase_invoice.check_permission("read")
@@ -1354,10 +1358,18 @@ def link_by_hand(doc, name: str) -> dict:
 			_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(doc.name, current)
 		)
 	linked = frappe.db.get_value(
-		"Purchase Invoice", name, ["docstatus", "company", "ksef_number"], as_dict=True, for_update=True
+		"Purchase Invoice",
+		name,
+		["docstatus", "company", "ksef_number", "is_return"],
+		as_dict=True,
+		for_update=True,
 	)
 	if linked.docstatus == 2:
 		frappe.throw(_("The Purchase Invoice {0} is cancelled").format(name))
+	if linked.is_return:
+		frappe.throw(
+			_("The Purchase Invoice {0} is a return (a debit note): link the invoice it returns").format(name)
+		)
 	if linked.company != doc.company:
 		frappe.throw(_("The Purchase Invoice {0} isn't {1}'s").format(name, doc.company))
 	if linked.ksef_number and linked.ksef_number != doc.name:

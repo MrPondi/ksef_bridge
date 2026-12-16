@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import frappe
+from erpnext.accounts.doctype.purchase_invoice.purchase_invoice import make_debit_note
 from frappe.tests import IntegrationTestCase
 
 from ksef_bridge import purchase_invoice
@@ -353,6 +354,40 @@ class TestMaking(PurchaseInvoiceTestCase):
 		doc = frappe.get_doc("KSeF Invoice", invoice.name)
 		doc.run_method("onload")
 		self.assertEqual(doc.get_onload().purchase_invoice_to_link, by_hand.name)
+
+	def test_a_return_of_one_made_by_hand_isnt_another(self):
+		make_items()
+		make_bank_account()
+		by_hand = self.make_booked_by_hand()
+		by_hand.submit()
+		# A debit note of it: ERPNext gives it the invoice's bill number
+		debit_note = make_debit_note(by_hand.name)
+		debit_note.insert()
+		debit_note.submit()
+		self.assertEqual(debit_note.bill_no, by_hand.bill_no)
+
+		invoice = self.store()
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertNotIn(debit_note.name, invoice.status_reason)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+		# The form offers the invoice, not its return, which isn't linked
+		doc = frappe.get_doc("KSeF Invoice", invoice.name)
+		doc.run_method("onload")
+		self.assertEqual(doc.get_onload().purchase_invoice_to_link, by_hand.name)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"is a return",
+			ksef_invoice.link_purchase_invoice,
+			invoice.name,
+			debit_note.name,
+		)
+		ksef_invoice.link_purchase_invoice(invoice.name, by_hand.name)
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "Linked")
+		self.assertIsNone(frappe.db.get_value("Purchase Invoice", debit_note.name, "ksef_number"))
 
 	def test_staff_link_it_by_hand_told_what_differs(self):
 		make_items()
