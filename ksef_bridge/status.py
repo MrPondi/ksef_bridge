@@ -10,8 +10,9 @@ while, the site's integrations off. Nothing is emailed or notified from here: th
 - `alerts`: a list of `{"level": "error" | "warning" | "info", "code": ..., "message": ...}`, the worst
   first, the codes being `integrations_off`, `no_token`, `token_expiry_unknown`, `token_expired`,
   `token_expiring` (a warning from TOKEN_WARNING_DAYS before the token's last day, an error from
-  TOKEN_URGENT_DAYS), `pull_stale` (no pull has succeeded for PULL_STALE_HOURS since the last one recorded)
-  and `pull_not_recorded` (info: no successful pull recorded yet, as right after the field came, or the switch
+  TOKEN_URGENT_DAYS), `pull_stale` (no pull has succeeded for PULL_STALE_HOURS since the last one recorded),
+  `purchase_invoices_not_prod` (a warning: Make Purchase Invoices ticked on a connection that isn't PROD, on a
+  site not in developer mode, so it makes none, and can't be saved until it is unticked) and `pull_not_recorded` (info: no successful pull recorded yet, as right after the field came, or the switch
   went on; it says nothing of the status);
 - `token_valid_to`, `token_days_left`, `last_pull_on`, `last_successful_pull_on`, `last_pull_message`, and
   `integrations_live` (the site's).
@@ -26,6 +27,7 @@ import frappe
 from frappe import _
 from frappe.utils import date_diff, get_datetime, now_datetime, today
 
+from ksef_bridge.purchase_invoice import may_make_purchase_invoices
 from ksef_bridge.utils import integrations_live
 
 CONNECTION = "KSeF Connection"
@@ -46,6 +48,7 @@ FIELDS = (
 	"last_pull_on",
 	"last_successful_pull_on",
 	"last_pull_message",
+	"draft_purchase_invoices",
 )
 LEVELS = {"warning": "Warning", "error": "Error"}
 # The order of the alerts, the worst first: info says nothing of the status
@@ -144,6 +147,19 @@ def get_alerts(connection) -> list[dict]:
 				).format(valid_to, days),
 			)
 
+	if connection.draft_purchase_invoices and not may_make_purchase_invoices(connection.environment):
+		# Ticked before the rule came, or on a site that was in developer mode: nothing says why its invoices
+		# stay New, and the connection can't be saved (a new token pasted) until it is unticked
+		alert(
+			"warning",
+			"purchase_invoices_not_prod",
+			_(
+				"Make Purchase Invoices is ticked, but a connection on {0} makes none outside developer mode: only "
+				"PROD's invoices go into the books. Its invoices are pulled and stored, and stay New. Untick Make "
+				"Purchase Invoices: the connection can't be saved while it is ticked."
+			).format(connection.environment or _("no environment")),
+		)
+
 	if live:
 		since = connection.last_successful_pull_on
 		if not since:
@@ -173,7 +189,7 @@ def get_draft_purchase_invoices(company: str | None = None) -> dict:
 	"""
 	The KSeF Invoices (of one Company, if given) whose Purchase Invoice is still a draft, so unfinished: one
 	that carries the KSeF number, docstatus 0, whoever made it (the app's draft short of lines, Partly Copied;
-	one made by hand from the KSeF Invoice; a Purchase Invoice staff made before the pull, Linked; an
+	one made by hand from the KSeF Invoice; a Purchase Invoice staff made by hand and linked, Linked; an
 	amendment of a cancelled copy), the oldest first (by posting date, when KSeF received it). Only the
 	drafts the user may read, as the Purchase Invoice list shows them (roles and User Permissions, by
 	Company, Supplier or any other); the KSeF Invoice's status, number, date and total only where the user may

@@ -1,9 +1,11 @@
 from unittest.mock import patch
 
 import frappe
+from erpnext.accounts.doctype.purchase_invoice.purchase_invoice import make_debit_note
 from frappe.tests import IntegrationTestCase
 
-from ksef_bridge import purchase_invoice
+from ksef_bridge import purchase_invoice, status
+from ksef_bridge.ksef_bridge.doctype.ksef_connection import ksef_connection
 from ksef_bridge.ksef_bridge.doctype.ksef_invoice import ksef_invoice
 from ksef_bridge.patches import supplier_decides
 from ksef_bridge.store import store_invoice
@@ -53,6 +55,9 @@ class PurchaseInvoiceTestCase(IntegrationTestCase):
 		self.enqueue = self.patch(frappe, "enqueue")
 		# The site may ask the VAT white list (its site config's integrations_live): it is mocked
 		self.integrations_live = self.patch(purchase_invoice, "integrations_live", return_value=True)
+		# The tests' connection is on DEMO, which makes Purchase Invoices only on a site in developer mode: the
+		# test site is taken to be one, and the tests of the rule say otherwise
+		self.developer_mode = self.patch(purchase_invoice, "developer_mode", return_value=True)
 
 	def patch(self, target, attribute, **kwargs):
 		patcher = patch.object(target, attribute, **kwargs)
@@ -288,24 +293,234 @@ class TestMaking(PurchaseInvoiceTestCase):
 			ITEMS["DON-30-ANT"],
 		)
 
-	def test_a_purchase_invoice_made_by_hand_is_linked_not_made_again(self):
-		make_items()
-		by_hand = frappe.get_doc(
+	def make_booked_by_hand(self, rate=248.3, bill_no="FV/D40A2D/1", supplier=SUPPLIER):
+		"""
+		A Purchase Invoice staff entered themselves from the supplier's PDF, before the KSeF invoice was pulled
+		"""
+		return frappe.get_doc(
 			{
 				"doctype": "Purchase Invoice",
 				"company": self.connection.company,
-				"supplier": SUPPLIER,
-				"bill_no": "FV/D40A2D/1",
+				"supplier": supplier,
+				"bill_no": bill_no,
 				"bill_date": "2026-12-13",
 				"set_posting_time": 1,
 				"posting_date": "2026-12-13",
-				"items": [{"item_code": ITEMS["SEK-PRO-200"], "qty": 1, "rate": 248.3}],
+				"items": [{"item_code": ITEMS["SEK-PRO-200"], "qty": 1, "rate": rate}],
 			}
 		).insert()
+
+	def assertBookedByHand(self, invoice, by_hand):
+		"""
+		Nothing made, nothing linked: the KSeF Invoice Needs Review, naming the Purchase Invoice made by hand
+		"""
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertIn("lest it be booked twice", invoice.status_reason)
+		self.assertIsNone(frappe.db.get_value("Purchase Invoice", by_hand.name, "ksef_number"))
+		self.assertEqual(
+			frappe.get_all(
+				"Purchase Invoice",
+				filters={"supplier": SUPPLIER, "docstatus": ("<", 2)},
+				pluck="name",
+			),
+			[by_hand.name],
+		)
+
+	def test_a_purchase_invoice_made_by_hand_is_neither_linked_nor_made_again(self):
+		make_items()
+		make_bank_account()
+		by_hand = self.make_booked_by_hand()
 		invoice = self.store()
+		self.assertBookedByHand(invoice, by_hand)
+
+		# No path makes a second: the jobs, the connection's button, Parse Again then the button, by hand
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		purchase_invoice.make_each([invoice.name])
+		purchase_invoice.pick_up_waiting()
+		self.assertBookedByHand(invoice, by_hand)
+		ksef_invoice.parse_again(invoice.name)
+		purchase_invoice.make_waiting(self.connection.name)
+		self.assertBookedByHand(invoice, by_hand)
+		result = ksef_invoice.make_purchase_invoice(invoice.name)
+		self.assertEqual((result["purchase_invoice"], result["status"]), (None, "Needs Review"))
+		self.assertBookedByHand(invoice, by_hand)
+
+		# The form offers it to link
+		doc = frappe.get_doc("KSeF Invoice", invoice.name)
+		doc.run_method("onload")
+		self.assertEqual(doc.get_onload().purchase_invoice_to_link, by_hand.name)
+
+	def test_a_return_of_one_made_by_hand_isnt_another(self):
+		make_items()
+		make_bank_account()
+		by_hand = self.make_booked_by_hand()
+		by_hand.submit()
+		# A debit note of it: ERPNext gives it the invoice's bill number
+		debit_note = make_debit_note(by_hand.name)
+		debit_note.insert()
+		debit_note.submit()
+		self.assertEqual(debit_note.bill_no, by_hand.bill_no)
+
+		invoice = self.store()
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertNotIn(debit_note.name, invoice.status_reason)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+		# The form offers the invoice, not its return, which isn't linked
+		doc = frappe.get_doc("KSeF Invoice", invoice.name)
+		doc.run_method("onload")
+		self.assertEqual(doc.get_onload().purchase_invoice_to_link, by_hand.name)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"is a return",
+			ksef_invoice.link_purchase_invoice,
+			invoice.name,
+			debit_note.name,
+		)
+		ksef_invoice.link_purchase_invoice(invoice.name, by_hand.name)
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "Linked")
+		self.assertIsNone(frappe.db.get_value("Purchase Invoice", debit_note.name, "ksef_number"))
+
+	def test_staff_link_it_by_hand_told_what_differs(self):
+		make_items()
+		# The PDF typed with one line, and the Supplier has no bank account in ERPNext
+		by_hand = self.make_booked_by_hand()
+		by_hand.submit()
+		invoice = self.store()
+		self.assertBookedByHand(invoice, by_hand)
+
+		result = ksef_invoice.link_purchase_invoice(invoice.name, by_hand.name)
+		invoice.reload()
 		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Linked", by_hand.name))
 		self.assertEqual(frappe.db.get_value("Purchase Invoice", by_hand.name, "ksef_number"), invoice.name)
-		self.assertEqual(frappe.db.count("Purchase Invoice", {"supplier": SUPPLIER, "docstatus": 0}), 1)
+		self.assertTrue(result["differs"])
+		self.assertEqual(result["reason"], invoice.status_reason)
+		reason = invoice.status_reason
+		self.assertTrue(
+			reason.startswith(f"Linked by hand to {by_hand.name}, which isn't as in KSeF:"), reason
+		)
+		self.assertIn("The Purchase Invoice's VAT total is 0.0, the KSeF invoice's 43.23", reason)
+		self.assertIn("The Supplier has no bank account in ERPNext", reason)
+		self.assertIn("The Supplier has no bank account in ERPNext", invoice.bank_account_check)
+		self.assertTrue(
+			any(
+				f"Linked by hand to {by_hand.name}" in comment and "VAT total" in comment
+				for comment in self.get_comments(by_hand.name)
+			)
+		)
+		# The link made, nothing else of the Purchase Invoice changed, and it is not made again
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", by_hand.name, "docstatus"), 1)
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		self.assertEqual(
+			frappe.get_all("Purchase Invoice", filters={"ksef_number": invoice.name}, pluck="name"),
+			[by_hand.name],
+		)
+		# While it stands, none other is linked nor made
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"cancel or delete it first",
+			ksef_invoice.link_purchase_invoice,
+			invoice.name,
+			self.make_booked_by_hand(bill_no="other").name,
+		)
+
+	def test_whoever_may_write_the_purchase_invoice_may_link_it(self):
+		make_items()
+		make_bank_account()
+		by_hand = self.make_booked_by_hand()
+		invoice = self.store()
+		self.assertBookedByHand(invoice, by_hand)
+		manager = make_user("ksef-link-manager@example.com", "Accounts Manager")
+		check = frappe.permissions.has_controller_permissions
+
+		def not_this_one(doc, ptype, user=None, debug=False):
+			# As a rule of the document's would (if owner, a User Permission): read, but not write, this one
+			if doc.doctype == "Purchase Invoice" and doc.name == by_hand.name and ptype == "write":
+				return False
+			return check(doc, ptype, user=user, debug=debug)
+
+		self.addCleanup(frappe.set_user, frappe.session.user)
+		frappe.set_user(manager)
+		with patch("frappe.permissions.has_controller_permissions", side_effect=not_this_one):
+			self.assertTrue(frappe.has_permission("Purchase Invoice", "write"))
+			self.assertRaises(
+				frappe.PermissionError, ksef_invoice.link_purchase_invoice, invoice.name, by_hand.name
+			)
+		frappe.set_user("Administrator")
+		self.assertBookedByHand(invoice, by_hand)
+		frappe.set_user(manager)
+		ksef_invoice.link_purchase_invoice(invoice.name, by_hand.name)
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "Linked")
+
+	def test_one_as_in_ksef_is_linked_saying_so(self):
+		make_items()
+		make_bank_account()
+		invoice = self.store()
+		copy = frappe.get_doc("Purchase Invoice", invoice.purchase_invoice)
+		self.assertEqual(copy.docstatus, 1)
+		# As if staff had entered the KSeF invoice by hand: the app's copy, cancelled, amended by hand, unlinked
+		copy.cancel()
+		by_hand = frappe.copy_doc(copy)
+		by_hand.docstatus = 0
+		by_hand.ksef_number = None
+		by_hand.insert()
+		invoice.db_set({"status": "Needs Review", "purchase_invoice": None})
+		result = ksef_invoice.link_purchase_invoice(invoice.name, by_hand.name)
+		self.assertFalse(result["differs"])
+		invoice.reload()
+		self.assertEqual(
+			(invoice.status, invoice.status_reason, invoice.bank_account_check),
+			("Linked", f"Linked by hand to {by_hand.name}: its totals are the KSeF invoice's", None),
+		)
+
+	def test_what_isnt_linked_by_hand(self):
+		make_items()
+		make_bank_account()
+		other = self.store(SPLIT_PAYMENT)
+		by_hand = self.make_booked_by_hand()
+		invoice = self.store()
+		self.assertBookedByHand(invoice, by_hand)
+		# One of another KSeF invoice
+		of_other = self.make_booked_by_hand(bill_no="of-other")
+		of_other.db_set("ksef_number", other.name)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			f"books the KSeF invoice {other.name}",
+			ksef_invoice.link_purchase_invoice,
+			invoice.name,
+			of_other.name,
+		)
+		# One cancelled
+		cancelled = self.make_booked_by_hand(bill_no="cancelled")
+		cancelled.submit()
+		cancelled.cancel()
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"is cancelled",
+			ksef_invoice.link_purchase_invoice,
+			invoice.name,
+			cancelled.name,
+		)
+		# Ignored, it isn't linked; it may be ignored instead
+		ksef_invoice.ignore(invoice.name, "Booked by hand as another invoice")
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"is Ignored",
+			ksef_invoice.link_purchase_invoice,
+			invoice.name,
+			by_hand.name,
+		)
+		self.assertIsNone(frappe.db.get_value("Purchase Invoice", by_hand.name, "ksef_number"))
 
 	def test_a_correction_is_left_for_a_person(self):
 		make_items()
@@ -405,6 +620,90 @@ class TestMaking(PurchaseInvoiceTestCase):
 		self.assertNotMade(invoice, "ERPNext refused it: The period is closed")
 
 
+class TestOnlyProd(PurchaseInvoiceTestCase):
+	"""
+	Only a PROD connection's invoices go into the books, but on a site in developer mode: DEMO's are stored only
+	"""
+
+	def setUp(self):
+		super().setUp()
+		self.connection = make_connection(make_invoices=True)
+		make_items()
+		make_bank_account()
+		self.developer_mode.return_value = False
+
+	def assertNotCopied(self, invoice):
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("New", None))
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+	def test_a_demo_connection_makes_none_outside_developer_mode(self):
+		invoice = self.store()
+		self.assertNotCopied(invoice)
+		# No path copies it: the jobs, the connection's button, the KSeF Invoice's button
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		purchase_invoice.make_each([invoice.name])
+		self.assertNotCopied(invoice)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"on DEMO makes no Purchase Invoices",
+			ksef_invoice.make_purchase_invoice,
+			invoice.name,
+		)
+		self.assertNotCopied(invoice)
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"on DEMO makes no Purchase Invoices",
+			ksef_connection.make_purchase_invoices,
+			self.connection.name,
+		)
+		# Nor may it be ticked
+		connection = frappe.get_doc("KSeF Connection", self.connection.name)
+		connection.sync_from = "2026-12-02"
+		self.assertRaisesRegex(
+			frappe.ValidationError,
+			"on DEMO makes no Purchase Invoices.*Untick Make Purchase Invoices to save",
+			connection.save,
+		)
+		# The connection says why its invoices stay New, until it is unticked
+		connection.reload()
+		self.assertIn(
+			{"level": "warning", "code": "purchase_invoices_not_prod"},
+			[{"level": a["level"], "code": a["code"]} for a in status.get_alerts(connection)],
+		)
+		connection.draft_purchase_invoices = 0
+		connection.save()
+		self.assertNotIn("purchase_invoices_not_prod", [a["code"] for a in status.get_alerts(connection)])
+
+		# In developer mode it does
+		self.developer_mode.return_value = True
+		connection.draft_purchase_invoices = 1
+		connection.save()
+		self.assertNotIn("purchase_invoices_not_prod", [a["code"] for a in status.get_alerts(connection)])
+		purchase_invoice.make_waiting(self.connection.name)
+		invoice.reload()
+		self.assertEqual(invoice.status, "Copied")
+
+	def test_a_draft_of_a_demo_invoice_isnt_re_checked_outside_developer_mode(self):
+		self.developer_mode.return_value = True
+		self.connection.db_set("draft_purchase_invoices", 0)
+		invoice = self.store()
+		draft = ksef_invoice.make_purchase_invoice(invoice.name)["purchase_invoice"]
+		self.developer_mode.return_value = False
+		self.assertRaisesRegex(
+			frappe.ValidationError, "on DEMO makes no Purchase Invoices", ksef_invoice.recheck, invoice.name
+		)
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", draft, "docstatus"), 0)
+
+	def test_a_prod_connection_makes_them(self):
+		self.connection.db_set("environment", "PROD")
+		invoice = self.store()
+		invoice.reload()
+		self.assertEqual(invoice.status, "Copied")
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", invoice.purchase_invoice, "docstatus"), 1)
+
+
 class TestTryingAgain(PurchaseInvoiceTestCase):
 	"""
 	An invoice not copied, as it couldn't be submitted, is tried again once what stopped it may be fixed
@@ -449,6 +748,18 @@ class TestTryingAgain(PurchaseInvoiceTestCase):
 		self.white_list.side_effect = None
 		purchase_invoice.try_again()
 		self.assertSubmitted(invoice)
+
+	def test_the_daily_tries_run_on_the_long_queue(self):
+		# The default queue's jobs are cut off after 5 minutes, and a backlog asks the VAT white list once each
+		from ksef_bridge import hooks
+
+		daily_long = hooks.scheduler_events.get("daily_long", [])
+		for method in ("pick_up_waiting", "try_again"):
+			self.assertIn(f"ksef_bridge.purchase_invoice.{method}", daily_long)
+		self.assertNotIn("daily", hooks.scheduler_events)
+		job = frappe.new_doc("Scheduled Job Type")
+		job.frequency = "Daily Long"
+		self.assertEqual(job.get_queue_name(), "long")
 
 	def test_items_given_the_sellers_codes_try_it_again(self):
 		make_items(with_supplier_codes=False)
@@ -818,6 +1129,49 @@ class TestDrafts(PurchaseInvoiceTestCase):
 			[{"name": name, "docstatus": docstatus}],
 		)
 
+	def test_an_invoice_due_before_its_issue_needs_review_and_is_made_by_hand(self):
+		make_items()
+		make_bank_account()
+		# Issued on 13 December, due on 10 December: paid before it was issued
+		invoice = self.store_changed(("<Termin>2026-12-27</Termin>", "<Termin>2026-12-10</Termin>"))
+		invoice.reload()
+		self.assertEqual(invoice.status, "Needs Review")
+		self.assertIn("due date, 2026-12-10, is before its issue date, 2026-12-13", invoice.status_reason)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+		# Not adjusted on its own, nor tried again
+		purchase_invoice.try_again()
+		purchase_invoice.make_waiting(self.connection.name)
+		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "Needs Review")
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+		# By hand: a draft, due on the issue date, saying so, for the person to correct
+		result = ksef_invoice.make_purchase_invoice(invoice.name)
+		draft = frappe.get_doc("Purchase Invoice", result["purchase_invoice"])
+		self.assertEqual(
+			(draft.docstatus, str(draft.bill_date), str(draft.due_date)), (0, "2026-12-13", "2026-12-13")
+		)
+		self.assertEqual(result["status"], "Copied")
+		self.assertIn("its due date is the issue date, 2026-12-13", result["reason"])
+		self.assertTrue(
+			any("its due date is the issue date" in comment for comment in self.get_comments(draft.name))
+		)
+		# Re-check doesn't submit it with the date the app chose
+		result = ksef_invoice.recheck(invoice.name)
+		self.assertEqual((result["status"], result["docstatus"]), ("Copied", 0))
+		self.assertIn("Its due date is still the issue date, 2026-12-13", result["reason"])
+		self.assertEqual(frappe.db.get_value("Purchase Invoice", draft.name, "docstatus"), 0)
+		# Once corrected, it is
+		draft.reload()
+		# As the form does: its one payment schedule row follows the due date, which ERPNext sets from it
+		draft.due_date = "2026-12-20"
+		draft.payment_schedule[0].due_date = "2026-12-20"
+		draft.save()
+		result = ksef_invoice.recheck(invoice.name)
+		self.assertEqual((result["status"], result["docstatus"]), ("Copied", 1))
+		draft.reload()
+		self.assertEqual(str(draft.due_date), "2026-12-20")
+		self.assertCopySubmitted(invoice, draft)
+
 	def test_no_path_on_its_own_leaves_a_draft_when_the_submit_fails_unforeseen(self):
 		make_items()
 		make_bank_account()
@@ -1009,8 +1363,11 @@ class TestDrafts(PurchaseInvoiceTestCase):
 		self.make_by_hand_elsewhere("FV/D40A2D/11")
 		by_hand = self.make_by_hand_elsewhere(" fv d40a2d - 1 ")
 		invoice = self.store()
-		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Linked", by_hand.name))
-		self.assertEqual(frappe.db.get_value("Purchase Invoice", by_hand.name, "ksef_number"), invoice.name)
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertIsNone(frappe.db.get_value("Purchase Invoice", by_hand.name, "ksef_number"))
 		self.assertEqual(frappe.db.count("Purchase Invoice", {"supplier": SUPPLIER, "docstatus": 1}), 0)
 
 	def test_two_purchase_invoices_of_the_number_are_for_a_person(self):
@@ -1042,8 +1399,44 @@ class TestDrafts(PurchaseInvoiceTestCase):
 			" FV / 12 / 2026 ",
 		):
 			self.assertEqual(normalise(written), "fv/12/2026", written)
-		self.assertNotEqual(normalise("FV/1/22026"), normalise("FV/12/2026"))
-		self.assertNotEqual(normalise("FV/012/2026"), normalise("FV/12/2026"))
+		# Nor leading zeros, in any run of digits
+		for written in ("FV/012/2026", "FV/0012/02026", "fv 12 2026"):
+			self.assertEqual(normalise(written), "fv/12/2026", written)
+		self.assertEqual(normalise("FV/0/2026"), normalise("FV/000/2026"))
+		# What must still differ
+		for written in ("FV/1/22026", "FV/120/2026", "FV/1/2026", "FV/102/2026", "FV/0/122026"):
+			self.assertNotEqual(normalise(written), normalise("FV/12/2026"), written)
+		self.assertNotEqual(normalise("FV/0/12"), normalise("FV/12"))
+
+	def test_a_purchase_invoice_entered_by_hand_is_found_without_its_leading_zeros(self):
+		make_items()
+		make_bank_account()
+		# Typed with a leading zero KSeF's number hasn't: not 10, nor 11
+		self.make_by_hand_elsewhere("FV/D40A2D/10")
+		self.make_by_hand_elsewhere("FV/D040A2D/11")
+		by_hand = self.make_by_hand_elsewhere("FV/D040A2D/01")
+		invoice = self.store()
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+	def test_a_purchase_invoice_entered_by_hand_is_found_without_the_ksef_numbers_leading_zeros(self):
+		make_items()
+		make_bank_account()
+		self.make_by_hand_elsewhere("FV/D40A2D/120")
+		by_hand = self.make_by_hand_elsewhere("FV/D40A2D/12")
+		# KSeF's number has the leading zero the one typed by hand hasn't
+		xml = read_xml(VAT).replace(b"<P_2>FV/D40A2D/1</P_2>", b"<P_2>FV/D40A2D/012</P_2>")
+		invoice = self.store(VAT, xml=xml, invoiceNumber="FV/D40A2D/012")
+		invoice.reload()
+		self.assertEqual(invoice.invoice_number, "FV/D40A2D/012")
+		self.assertEqual((invoice.status, invoice.purchase_invoice), ("Needs Review", None))
+		self.assertIn(
+			f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", invoice.status_reason
+		)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
 
 
 class TestUnits(PurchaseInvoiceTestCase):
@@ -1807,7 +2200,7 @@ class TestRecheck(PurchaseInvoiceTestCase):
 
 	def test_only_a_draft_the_app_copied_is_re_checked(self):
 		invoice, draft = self.draft()
-		# A Purchase Invoice staff made before the pull (Linked) is theirs to finish
+		# A Purchase Invoice staff made by hand and linked (Linked) is theirs to finish
 		invoice.db_set("status", "Linked")
 		self.assertRaisesRegex(
 			frappe.ValidationError, "only a draft the app copied", ksef_invoice.recheck, invoice.name
@@ -2325,7 +2718,7 @@ class TestPricedGross(PurchaseInvoiceTestCase):
 		purchase_invoice.pick_up_seller(SELLER_NIP)
 		self.assertNeedsReview(invoice.name)
 
-	def test_made_by_hand_it_needs_review_and_a_purchase_invoice_entered_by_hand_is_linked(self):
+	def test_made_by_hand_it_needs_review_and_a_purchase_invoice_entered_by_hand_is_linked_by_hand(self):
 		self.connection.db_set("draft_purchase_invoices", 0)
 		invoice = self.store_priced_gross()
 		self.assertEqual(invoice.status, "New")
@@ -2335,7 +2728,7 @@ class TestPricedGross(PurchaseInvoiceTestCase):
 		self.assertTrue(result["reason"].startswith(PRICED_GROSS_REASON), result["reason"])
 		self.assertNeedsReview(invoice.name)
 
-		# Staff enter it by hand, with its number: the button links it
+		# Staff enter it by hand, with its number: Make Purchase Invoice makes nothing, and they link it
 		by_hand = frappe.get_doc(
 			{
 				"doctype": "Purchase Invoice",
@@ -2348,6 +2741,9 @@ class TestPricedGross(PurchaseInvoiceTestCase):
 			}
 		).insert()
 		result = ksef_invoice.make_purchase_invoice(invoice.name)
+		self.assertEqual((result["status"], result["purchase_invoice"]), ("Needs Review", None))
+		self.assertIn(f"The Purchase Invoice {by_hand.name} of {SUPPLIER}, made by hand", result["reason"])
+		result = ksef_invoice.link_purchase_invoice(invoice.name, by_hand.name)
 		self.assertEqual((result["status"], result["purchase_invoice"]), ("Linked", by_hand.name))
 
 	def test_a_draft_made_before_is_not_rechecked(self):

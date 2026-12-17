@@ -7,6 +7,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
+from ksef_bridge import purchase_invoice
 from ksef_bridge.client import KSeFAuthenticationError
 from ksef_bridge.ksef_bridge.doctype.ksef_connection import ksef_connection
 from ksef_bridge.tests.fixtures import BUYER_NIP, SELLER_NIP, make_company, make_connection, make_token
@@ -29,6 +30,8 @@ class TestKSeFConnection(IntegrationTestCase):
 		self.connection = make_connection()
 		# The site may call KSeF; the client is mocked where it is asked
 		self.integrations_live = self.patch(ksef_connection, "integrations_live", return_value=True)
+		# The connection is on DEMO, which makes Purchase Invoices only on a site in developer mode
+		self.patch(purchase_invoice, "developer_mode", return_value=True)
 
 	def patch(self, target, attribute, **kwargs):
 		patcher = patch.object(target, attribute, **kwargs)

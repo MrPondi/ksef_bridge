@@ -14,6 +14,7 @@ from frappe.utils import date_diff, getdate, today
 
 from ksef_bridge.client import KSeFClient, KSeFError
 from ksef_bridge.ksef_token import parse_token
+from ksef_bridge.purchase_invoice import describe_not_prod, may_make_purchase_invoices
 from ksef_bridge.status import get_alerts
 from ksef_bridge.utils import integrations_live, integrations_off_message, is_valid_nip, normalise_nip
 
@@ -53,6 +54,17 @@ class KSeFConnection(Document):
 		if company_nip and company_nip != self.nip:
 			frappe.throw(_("The NIP must be the Company's: {0}").format(company_nip))
 		self.read_token()
+		if self.draft_purchase_invoices and not may_make_purchase_invoices(self.environment):
+			# DEMO's invoices into the books: only on a development site
+			frappe.throw(
+				" ".join(
+					[
+						describe_not_prod(self.environment),
+						_("Untick Make Purchase Invoices to save this connection."),
+					]
+				),
+				title=_("Make Purchase Invoices"),
+			)
 		if self.input_vat_account:
 			account_company = frappe.db.get_value("Account", self.input_vat_account, "company")
 			if account_company != self.company:
@@ -183,6 +195,8 @@ def make_purchase_invoices(connection: str) -> str:
 	frappe.has_permission("Purchase Invoice", "submit", throw=True)
 	if not doc.draft_purchase_invoices:
 		frappe.throw(_("Tick Make Purchase Invoices first"))
+	if not may_make_purchase_invoices(doc.environment):
+		frappe.throw(describe_not_prod(doc.environment))
 	if not integrations_live():
 		# Each with a bank account would be Not Copied, the VAT white list not asked
 		frappe.throw(integrations_off_message(_("The VAT white list")), title=_("Integrations are off"))

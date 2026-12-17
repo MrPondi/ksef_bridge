@@ -52,7 +52,9 @@ scheduler_events = {
 	"hourly_long": [
 		"ksef_bridge.pull.pull_all",
 	],
-	"daily": [
+	# On the long queue (25 minutes a run, not the default queue's 5): a backlog of invoices Not Copied asks the
+	# VAT white list once each, oldest first, and a run cut off would stop at the same one every day
+	"daily_long": [
 		"ksef_bridge.purchase_invoice.pick_up_waiting",
 		"ksef_bridge.purchase_invoice.try_again",
 	],
