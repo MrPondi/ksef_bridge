@@ -1,5 +1,5 @@
 """
-The VAT white list (wl-api.mf.gov.pl), asked for real: public, without a key, so the switch alone runs it.
+The VAT white list (wykazpodatnikowvat.mf.gov.pl), asked for real: public, without a key, so the switch alone runs it.
 """
 
 import httpx
@@ -10,7 +10,7 @@ from ksef_bridge.white_list import TIMEOUT, is_account_on_white_list
 
 # A large VAT payer whose accounts the white list publishes: PKN Orlen
 NIP = "7740001454"
-SEARCH_URL = "https://wl-api.mf.gov.pl/api/search/nip/{nip}"
+SEARCH_URL = "https://wykazpodatnikowvat.mf.gov.pl/api/search/nip/{nip}"
 
 
 class TestWhiteList(LiveTestCase):

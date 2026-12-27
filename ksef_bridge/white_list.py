@@ -1,5 +1,5 @@
 """
-The VAT white list (Wykaz podatników VAT, https://wl-api.mf.gov.pl): whether a bank account is one a VAT payer
+The VAT white list (Wykaz podatników VAT, https://wykazpodatnikowvat.mf.gov.pl): whether a bank account is one a VAT payer
 registered. Free, without a key. A payment over 15,000 zł to an account off the list loses its tax deduction,
 so an invoice's account is checked before it is paid. Never asked from a site whose site config doesn't set
 `integrations_live`.
@@ -13,7 +13,7 @@ from frappe.utils import cstr
 
 from ksef_bridge.utils import require_integrations_live
 
-URL = "https://wl-api.mf.gov.pl/api/check/nip/{nip}/bank-account/{account}"
+URL = "https://wykazpodatnikowvat.mf.gov.pl/api/check/nip/{nip}/bank-account/{account}"
 TIMEOUT = 15
 SERVICE = "The VAT white list"
 
