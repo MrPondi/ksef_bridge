@@ -202,7 +202,7 @@ class TestPull(PullTestCase):
 		self.assertEqual(len(self.client.downloads), 2)
 
 	def test_a_spent_budget_stops_the_run_after_the_last_invoice_stored(self):
-		self.patch(pull, "LIMITS", new={"DEMO": Limits(10, 10, 0, 1)})
+		self.patch(pull, "LIMITS", new=Limits(10, 10, 0, 1))
 		self.client.pages = [page(self.vat, self.split_payment)]
 		message = self.run_pull()
 		self.assertIn("1 new invoices stored", message)
@@ -211,7 +211,7 @@ class TestPull(PullTestCase):
 		self.assertEqual(self.connection.synced_up_to, self.synced_up_to(self.vat["permanentStorageDate"]))
 
 	def test_the_hours_budget_is_kept_across_runs(self):
-		self.patch(pull, "LIMITS", new={"DEMO": Limits(10, 1, 0, 50)})
+		self.patch(pull, "LIMITS", new=Limits(10, 1, 0, 50))
 		self.client.pages = [page(self.vat)]
 		self.run_pull()
 		self.client.pages = [page(self.split_payment)]
@@ -387,7 +387,7 @@ class TestPull(PullTestCase):
 			self.assertIsNone(self.connection.synced_up_to)
 
 	def test_ksef_asking_to_wait_is_not_an_error(self):
-		self.client.invoices[self.vat["ksefNumber"]] = KSeFRateLimited("KSeF asks to wait 600 seconds", 600)
+		self.client.invoices[self.vat["ksefNumber"]] = KSeFRateLimited("KSeF asks to wait 600 seconds", 429)
 		self.client.pages = [page(self.vat)]
 		message = self.run_pull()
 		self.assertIn("600 seconds", message)
@@ -448,7 +448,7 @@ class TestPull(PullTestCase):
 
 	def test_a_pull_that_spent_the_hours_budget_is_successful(self):
 		self.connection.db_set("last_successful_pull_on", "2026-12-13 08:00:00")
-		with patch.dict(pull.LIMITS, {"DEMO": Limits(18, 60, 0, 1)}):
+		with patch.object(pull, "LIMITS", Limits(18, 60, 0, 1)):
 			self.client.pages = [page(self.vat, self.split_payment)]
 			message = self.run_pull()
 		self.assertIn("1 invoices are the most one run downloads", message)
@@ -513,7 +513,7 @@ class TestStore(PullTestCase):
 		self.assertEqual(len(invoice.corrected_invoice_number.splitlines()), 120)
 
 	def test_a_purchase_invoice_that_fails_to_be_made_leaves_the_invoice_stored(self):
-		with patch.object(purchase_invoice, "process_stored_invoice", side_effect=ValueError("a bug")):
+		with patch.object(store, "make_on_its_own", side_effect=ValueError("a bug")):
 			invoice = store.store_invoice(self.connection, read_metadata(VAT), read_xml(VAT))
 		invoice.reload()
 		self.assertEqual(invoice.status, "Needs Review")
@@ -524,7 +524,7 @@ class TestStore(PullTestCase):
 
 	def test_the_database_failing_for_a_moment_while_copying_is_not_the_invoices_fault(self):
 		for error in (frappe.QueryTimeoutError("Lock wait timeout"), frappe.QueryDeadlockError("Deadlock")):
-			with patch.object(purchase_invoice, "process_stored_invoice", side_effect=error):
+			with patch.object(store, "make_on_its_own", side_effect=error):
 				self.assertRaises(
 					type(error), store.store_invoice, self.connection, read_metadata(VAT), read_xml(VAT)
 				)
@@ -533,8 +533,8 @@ class TestStore(PullTestCase):
 		# The pull stops before it, for the next run to store it again
 		self.client.pages = [page(self.vat)]
 		with patch.object(
-			purchase_invoice,
-			"process_stored_invoice",
+			store,
+			"make_on_its_own",
 			side_effect=frappe.QueryTimeoutError("Lock wait timeout"),
 		):
 			message = self.run_pull()

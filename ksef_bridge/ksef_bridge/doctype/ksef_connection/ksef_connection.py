@@ -12,11 +12,22 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import date_diff, getdate, today
 
-from ksef_bridge.client import KSeFClient, KSeFError
+from ksef_bridge.client import SERVICE, KSeFClient, KSeFError
 from ksef_bridge.ksef_token import parse_token
-from ksef_bridge.purchase_invoice import describe_not_prod, may_make_purchase_invoices
+from ksef_bridge.purchase_invoice import (
+	describe_not_prod,
+	may_make_purchase_invoices,
+	refuse_outside_prod,
+)
 from ksef_bridge.status import get_alerts
-from ksef_bridge.utils import integrations_live, integrations_off_message, is_valid_nip, normalise_nip
+from ksef_bridge.utils import (
+	CONNECTION,
+	KSEF_INVOICE,
+	integrations_live,
+	integrations_off_message,
+	is_valid_nip,
+	normalise_nip,
+)
 
 
 class KSeFConnection(Document):
@@ -29,7 +40,6 @@ class KSeFConnection(Document):
 		from frappe.types import DF
 
 		company: DF.Link
-		draft_purchase_invoices: DF.Check
 		enabled: DF.Check
 		environment: DF.Literal["DEMO", "PROD"]
 		input_vat_account: DF.Link | None
@@ -38,6 +48,7 @@ class KSeFConnection(Document):
 		last_pull_on: DF.Datetime | None
 		last_successful_pull_on: DF.Datetime | None
 		log_all_requests: DF.Check
+		make_purchase_invoices: DF.Check
 		nip: DF.Data
 		sync_from: DF.Date
 		synced_up_to: DF.Datetime | None
@@ -54,7 +65,7 @@ class KSeFConnection(Document):
 		if company_nip and company_nip != self.nip:
 			frappe.throw(_("The NIP must be the Company's: {0}").format(company_nip))
 		self.read_token()
-		if self.draft_purchase_invoices and not may_make_purchase_invoices(self.environment):
+		if self.make_purchase_invoices and not may_make_purchase_invoices(self.environment):
 			# DEMO's invoices into the books: only on a development site
 			frappe.throw(
 				" ".join(
@@ -76,14 +87,14 @@ class KSeFConnection(Document):
 	def on_trash(self):
 		# Its KSeF Invoices are what KSeF holds: they don't keep their Purchase Invoices from being deleted
 		# (`ignore_links_on_delete`), so they are checked here
-		if frappe.db.exists("KSeF Invoice", {"ksef_connection": self.name}):
+		if frappe.db.exists(KSEF_INVOICE, {"ksef_connection": self.name}):
 			frappe.throw(_("{0} has KSeF Invoices: disable it instead").format(self.name))
 
 	def read_token(self):
 		"""
 		Read the reference number, NIP and expiry a newly pasted token carries; one that carries no expiry
-		takes the Valid To entered in the same save, as the KSeF portal shows it, never the token before's. An enabled connection with a token
-		needs its last day, so the form and the workspace can warn before it.
+		takes the Valid To entered in the same save, as the KSeF portal shows it, never the token before's. An
+		enabled connection with a token needs its last day, so the form and the workspace can warn before it.
 		"""
 		token = (self.ksef_token or "").strip()
 		new_token = bool(token) and set(token) != {"*"}
@@ -131,10 +142,10 @@ def test_connection(connection: str) -> dict:
 	"""
 	Authenticate with the connection's saved token, and say how it went and how long the token lasts
 	"""
-	doc = frappe.get_doc("KSeF Connection", connection)
+	doc = frappe.get_doc(CONNECTION, connection)
 	doc.check_permission("write")
 	if not integrations_live():
-		return {"ok": False, "message": integrations_off_message("KSeF")}
+		return {"ok": False, "message": integrations_off_message(SERVICE)}
 	client = KSeFClient.from_connection(doc)
 	client.forget_tokens()
 	try:
@@ -173,12 +184,12 @@ def fetch_now(connection: str) -> str:
 	"""
 	from ksef_bridge.pull import enqueue_pull
 
-	doc = frappe.get_doc("KSeF Connection", connection)
+	doc = frappe.get_doc(CONNECTION, connection)
 	doc.check_permission("write")
 	if not doc.enabled:
 		frappe.throw(_("Enable the KSeF Connection first"))
 	if not integrations_live():
-		frappe.throw(integrations_off_message("KSeF"), title=_("Integrations are off"))
+		frappe.throw(integrations_off_message(SERVICE), title=_("Integrations are off"))
 	enqueue_pull(doc.name)
 	return _("The pull is queued; its result shows under Last Pull Message")
 
@@ -190,13 +201,12 @@ def make_purchase_invoices(connection: str) -> str:
 	Copied whose draft was deleted): those pulled while it made none, before their seller was a Supplier, or
 	that couldn't be submitted
 	"""
-	doc = frappe.get_doc("KSeF Connection", connection)
+	doc = frappe.get_doc(CONNECTION, connection)
 	doc.check_permission("write")
 	frappe.has_permission("Purchase Invoice", "submit", throw=True)
-	if not doc.draft_purchase_invoices:
+	if not doc.make_purchase_invoices:
 		frappe.throw(_("Tick Make Purchase Invoices first"))
-	if not may_make_purchase_invoices(doc.environment):
-		frappe.throw(describe_not_prod(doc.environment))
+	refuse_outside_prod(doc.environment)
 	if not integrations_live():
 		# Each with a bank account would be Not Copied, the VAT white list not asked
 		frappe.throw(integrations_off_message(_("The VAT white list")), title=_("Integrations are off"))

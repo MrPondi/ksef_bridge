@@ -50,7 +50,7 @@ frappe.ui.form.on("KSeF Connection", {
 					.then(({ message }) => frappe.show_alert({ message, indicator: "blue" }))
 			);
 		}
-		if (frm.doc.draft_purchase_invoices) {
+		if (frm.doc.make_purchase_invoices) {
 			frm.add_custom_button(
 				__("Make Purchase Invoices"),
 				() =>

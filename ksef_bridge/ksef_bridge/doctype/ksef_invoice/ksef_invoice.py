@@ -19,19 +19,23 @@ from frappe.model.document import Document
 
 from ksef_bridge.client import KSeFError
 from ksef_bridge.purchase_invoice import (
+	IGNORED,
 	NEEDS_REVIEW,
+	NEW,
 	NO_SUPPLIER,
 	NOT_COPIED,
 	PARTLY_COPIED,
 	RECHECKED,
-	get_current_purchase_invoice,
+	STORING_FAILED,
 	get_purchase_invoice_to_link,
 	link_by_hand,
 	may_submit,
 	recheck_draft,
+	refuse_while_copied,
 	try_make,
 )
-from ksef_bridge.store import STORING_FAILED, apply_xml, read_xml
+from ksef_bridge.store import apply_xml, read_xml
+from ksef_bridge.utils import CONNECTION, KSEF_INVOICE
 
 
 class KSeFInvoice(Document):
@@ -130,11 +134,10 @@ def make_purchase_invoice(name: str) -> dict:
 	app didn't make on its own (Not Copied or Needs Review, with why), or again, once its copy (a draft Partly
 	Copied included) is cancelled or deleted
 	"""
-	doc = frappe.get_doc("KSeF Invoice", name)
+	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("write")
 	frappe.has_permission("Purchase Invoice", "create", throw=True)
-	if current := get_current_purchase_invoice(doc):
-		frappe.throw(_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(name, current))
+	refuse_while_copied(doc)
 	purchase_invoice = try_make(doc, by_hand=True)
 	doc.reload()
 	return {"purchase_invoice": purchase_invoice, "status": doc.status, "reason": doc.status_reason}
@@ -147,7 +150,7 @@ def link_purchase_invoice(name: str, purchase_invoice: str) -> dict:
 	copy it made): the Purchase Invoice is given its KSeF number, and what differs from KSeF, and the bank
 	account's check, are the KSeF Invoice's reason and a comment on the Purchase Invoice
 	"""
-	doc = frappe.get_doc("KSeF Invoice", name)
+	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("write")
 	return link_by_hand(doc, purchase_invoice)
 
@@ -159,7 +162,7 @@ def recheck(name: str) -> dict:
 	ERPNext's data what kept it a draft: submitted when complete, else its lines copied again and saved, with
 	why. Whoever may submit the draft may (its status is written past the KSeF Invoice's permissions).
 	"""
-	doc = frappe.get_doc("KSeF Invoice", name)
+	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("read")
 	return recheck_draft(doc)
 
@@ -169,15 +172,14 @@ def ignore(name: str, reason: str) -> None:
 	"""
 	Leave a KSeF Invoice out of the Purchase Invoices, with the reason
 	"""
-	doc = frappe.get_doc("KSeF Invoice", name)
+	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("write")
-	if current := get_current_purchase_invoice(doc):
-		frappe.throw(_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(name, current))
+	refuse_while_copied(doc)
 	if doc.status == STORING_FAILED:
 		frappe.throw(_("{0} isn't stored in full: Store Again first").format(name))
 	if not (reason or "").strip():
 		frappe.throw(_("Say why it is ignored"))
-	doc.db_set({"status": "Ignored", "status_reason": reason.strip()})
+	doc.db_set({"status": IGNORED, "status_reason": reason.strip()})
 	doc.add_comment("Comment", _("Ignored: {0}").format(reason.strip()))
 
 
@@ -186,32 +188,31 @@ def restore(name: str) -> None:
 	"""
 	Bring an ignored KSeF Invoice back, as New
 	"""
-	doc = frappe.get_doc("KSeF Invoice", name)
+	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("write")
-	if doc.status != "Ignored":
+	if doc.status != IGNORED:
 		return
-	doc.db_set({"status": "New", "status_reason": None})
+	doc.db_set({"status": NEW, "status_reason": None})
 
 
 @frappe.whitelist(methods=["POST"])
 def parse_again(name: str) -> None:
 	"""
-	Read a KSeF Invoice again from its stored XML, keeping the Items picked for its lines
+	Read a KSeF Invoice again from its stored XML
 	"""
-	doc = frappe.get_doc("KSeF Invoice", name)
+	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("write")
-	if current := get_current_purchase_invoice(doc):
-		frappe.throw(_("{0} has the Purchase Invoice {1}: cancel or delete it first").format(name, current))
+	refuse_while_copied(doc)
 	if doc.status == STORING_FAILED:
 		frappe.throw(_("{0} isn't stored in full: Store Again instead").format(name))
-	company_nip = frappe.db.get_value("KSeF Connection", doc.ksef_connection, "nip")
+	company_nip = frappe.db.get_value(CONNECTION, doc.ksef_connection, "nip")
 	reasons = apply_xml(doc, read_xml(doc), company_nip)
-	if reasons and doc.status in ("New", NO_SUPPLIER, NOT_COPIED, PARTLY_COPIED, NEEDS_REVIEW):
+	if reasons and doc.status in (NEW, NO_SUPPLIER, NOT_COPIED, PARTLY_COPIED, NEEDS_REVIEW):
 		doc.status, doc.status_reason = NEEDS_REVIEW, "\n".join(reasons)
 	elif doc.status == NEEDS_REVIEW and not doc.purchase_invoice:
 		# One whose copy was cancelled stays for a person (purchase_invoice.copy_cancelled): never New, which the
 		# connection's button would copy again
-		doc.status, doc.status_reason = "New", None
+		doc.status, doc.status_reason = NEW, None
 	doc.flags.ignore_permissions = True
 	# Its copy may be deleted since: the link stays, as written when copying
 	doc.flags.ignore_links = True
@@ -226,11 +227,11 @@ def store_again(name: str) -> dict:
 	"""
 	from ksef_bridge.pull import BudgetSpent, store_set_aside_invoice
 
-	doc = frappe.get_doc("KSeF Invoice", name)
+	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("write")
 	if doc.status != STORING_FAILED:
 		frappe.throw(_("{0} is stored already").format(name))
-	connection = frappe.get_doc("KSeF Connection", doc.ksef_connection)
+	connection = frappe.get_doc(CONNECTION, doc.ksef_connection)
 	try:
 		error = store_set_aside_invoice(connection, doc)
 	except (BudgetSpent, KSeFError) as download_error:
@@ -239,7 +240,7 @@ def store_again(name: str) -> dict:
 		frappe.log_error(
 			title=_("The KSeF invoice {0} couldn't be stored again").format(name),
 			message=error,
-			reference_doctype="KSeF Invoice",
+			reference_doctype=KSEF_INVOICE,
 			reference_name=name,
 		)
 	doc.reload()

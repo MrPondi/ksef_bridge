@@ -94,17 +94,14 @@ class TestKSeFConnection(IntegrationTestCase):
 		connection = make_connection(ksef_token=make_token(expires=None), token_valid_to="2027-03-31")
 		self.assertEqual(getdate(connection.token_valid_to), getdate("2027-03-31"))
 
-	def test_a_connection_saved_before_without_an_expiry_needs_one_once_saved_again(self):
-		self.connection.db_set({"token_valid_to": None, "token_valid_to_read": 0})
-		self.connection.reload()
-		self.connection.log_all_requests = 1
+	def test_a_disabled_connection_needs_no_expiry_until_it_is_enabled(self):
+		self.connection.enabled = 0
+		self.connection.token_valid_to = None
+		self.connection.save()
+		self.connection.enabled = 1
 		self.assertRaisesRegex(
 			frappe.ValidationError, "Enter the KSeF token's Valid To", self.connection.save
 		)
-		# Disabled, it is saved as it is
-		self.connection.reload()
-		self.connection.enabled = 0
-		self.connection.save()
 
 	def test_a_token_of_another_nip_is_refused(self):
 		self.connection.ksef_token = make_token(SELLER_NIP)
@@ -133,7 +130,7 @@ class TestKSeFConnection(IntegrationTestCase):
 			ksef_connection.make_purchase_invoices,
 			self.connection.name,
 		)
-		self.connection.db_set("draft_purchase_invoices", 1)
+		self.connection.db_set("make_purchase_invoices", 1)
 		with patch.object(frappe, "enqueue") as enqueue:
 			ksef_connection.make_purchase_invoices(self.connection.name)
 		self.assertEqual(enqueue.call_args.args[0], "ksef_bridge.purchase_invoice.make_waiting")
@@ -167,7 +164,7 @@ class TestKSeFConnection(IntegrationTestCase):
 		self.assertFalse(result["ok"])
 		self.assertIn("integrations are off", result["message"])
 
-		self.connection.db_set("draft_purchase_invoices", 1)
+		self.connection.db_set("make_purchase_invoices", 1)
 		with patch.object(frappe, "enqueue") as enqueue:
 			self.assertRaisesRegex(
 				frappe.ValidationError,

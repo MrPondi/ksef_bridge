@@ -1,10 +1,9 @@
 """
 What the tests work on, made inside the test's transaction, which IntegrationTestCase rolls back: a company
 of their own with its chart of accounts, its KSeF Connection, a Supplier of the seller's NIP with its bank
-account, and Items, and invoices as KSeF's
-TEST environment really gave them (`data/`: sent there from the random NIP 7494126630 to the random NIP
-9068434580, and pulled back, in December 2026; the app no longer reaches TEST). Nothing is committed. It needs a site whose setup wizard is done, as
-the dev site's is and CI's (`setup_site` below).
+account, and Items, and invoices as KSeF really gave them (`data/`: sent to its TEST environment from one
+random NIP to another, and pulled back). Nothing is committed. It needs a site whose setup wizard is done
+(CI's: `setup_site` below).
 """
 
 import json
@@ -201,7 +200,7 @@ def make_connection(make_invoices: bool = False, **values):
 			"nip": BUYER_NIP,
 			"ksef_token": make_token(),
 			"sync_from": "2026-12-01",
-			"draft_purchase_invoices": 1 if make_invoices else 0,
+			"make_purchase_invoices": 1 if make_invoices else 0,
 			"input_vat_account": make_input_vat_account() if make_invoices else None,
 			**values,
 		}
