@@ -8,8 +8,12 @@ app_license = "gpl-3.0"
 # Purchase Invoices, Suppliers and Companies are ERPNext's
 required_apps = ["erpnext"]
 
-# A draft Purchase Invoice of a KSeF invoice: why it is a draft, and its Re-check
-doctype_js = {"Purchase Invoice": "public/js/purchase_invoice.js"}
+# A draft Purchase Invoice of a KSeF invoice says why it is a draft; its Re-check is offered there and on the
+# KSeF Invoice
+doctype_js = {
+	"Purchase Invoice": ["public/js/recheck.js", "public/js/purchase_invoice.js"],
+	"KSeF Invoice": "public/js/recheck.js",
+}
 
 after_install = "ksef_bridge.install.after_install"
 after_migrate = "ksef_bridge.install.after_migrate"

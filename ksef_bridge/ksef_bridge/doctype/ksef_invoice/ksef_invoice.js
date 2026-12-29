@@ -3,38 +3,6 @@
 
 const KSEF_INVOICE = "ksef_bridge.ksef_bridge.doctype.ksef_invoice.ksef_invoice";
 
-// Re-check a KSeF Invoice's draft copy, once confirmed (its lines may be copied again), and say what became of it
-function ksef_bridge_recheck(name) {
-	return new Promise((resolve) =>
-		frappe.confirm(
-			__(
-				"Re-check this draft against the KSeF invoice? If it matches the KSeF invoice line by line, it is submitted as it is. Otherwise its lines and its VAT rows are copied again from the KSeF invoice, with the Items as they are now: whatever was changed by hand in them, links to Purchase Receipts and Purchase Orders included, is replaced."
-			),
-			() => resolve()
-		)
-	).then(() =>
-		frappe
-			.call({ method: `${KSEF_INVOICE}.recheck`, args: { name }, freeze: true })
-			.then(({ message }) => {
-				if (message.docstatus === 1) {
-					frappe.show_alert({
-						message: __("{0} is submitted", [message.purchase_invoice]),
-						indicator: "green",
-					});
-				} else {
-					frappe.msgprint({
-						title: __("Still a draft"),
-						message: frappe.utils
-							.escape_html(message.reason || "")
-							.replace(/\n/g, "<br>"),
-						indicator: "orange",
-					});
-				}
-				return message;
-			})
-	);
-}
-
 frappe.ui.form.on("KSeF Invoice", {
 	refresh(frm) {
 		// What KSeF holds: read only. Its Purchase Invoice is a copy, changed there
@@ -51,7 +19,23 @@ frappe.ui.form.on("KSeF Invoice", {
 			);
 			if (frm.doc.__onload?.can_recheck) {
 				frm.add_custom_button(__("Re-check"), () =>
-					ksef_bridge_recheck(frm.doc.name).then(() => frm.reload_doc())
+					ksef_bridge.recheck(frm.doc.name).then((result) => {
+						if (result.docstatus === 1) {
+							frappe.show_alert({
+								message: __("{0} is submitted", [result.purchase_invoice]),
+								indicator: "green",
+							});
+						} else {
+							frappe.msgprint({
+								title: __("Still a draft"),
+								message: frappe.utils
+									.escape_html(result.reason || "")
+									.replace(/\n/g, "<br>"),
+								indicator: "orange",
+							});
+						}
+						frm.reload_doc();
+					})
 				).addClass("btn-primary");
 			}
 		} else if (frm.doc.status === "No Supplier") {
@@ -86,18 +70,7 @@ frappe.ui.form.on("KSeF Invoice", {
 					})
 			).addClass("btn-primary");
 		}
-		if (
-			[
-				"New",
-				"No Supplier",
-				"Not Copied",
-				"Needs Review",
-				"Copied",
-				"Partly Copied",
-				"Linked",
-			].includes(frm.doc.status) &&
-			!standing
-		) {
+		if (stored && !standing) {
 			frm.add_custom_button(
 				__("Ignore"),
 				() =>
@@ -119,10 +92,8 @@ frappe.ui.form.on("KSeF Invoice", {
 					),
 				__("Actions")
 			);
-		}
-		// A Purchase Invoice entered by hand for it: linked only by a person (the app links its own copies),
-		// told what differs from KSeF
-		if (stored && !standing) {
+			// A Purchase Invoice entered by hand for it: linked only by a person (the app links its own copies),
+			// told what differs from KSeF
 			frm.add_custom_button(
 				__("Link Purchase Invoice"),
 				() =>
