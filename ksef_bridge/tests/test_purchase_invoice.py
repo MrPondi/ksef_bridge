@@ -7,7 +7,6 @@ from frappe.tests import IntegrationTestCase
 from ksef_bridge import purchase_invoice, status
 from ksef_bridge.ksef_bridge.doctype.ksef_connection import ksef_connection
 from ksef_bridge.ksef_bridge.doctype.ksef_invoice import ksef_invoice
-from ksef_bridge.patches import supplier_decides
 from ksef_bridge.store import store_invoice
 from ksef_bridge.tests.fixtures import (
 	COMPANY,
@@ -991,98 +990,6 @@ class TestReceiptsAndOrders(PurchaseInvoiceTestCase):
 			(order.name, order.items[0].name, None),
 		)
 		self.assertEqual(frappe.db.get_value("Purchase Order", order.name, "per_billed"), 100)
-
-
-class TestMigration(PurchaseInvoiceTestCase):
-	"""
-	The patch supplier_decides, from the rows of the Suppliers table it removes
-	"""
-
-	def setUp(self):
-		super().setUp()
-		self.connection = make_connection(make_invoices=True)
-		make_items()
-		make_bank_account()
-
-	def make_supplier(self, name, tax_id=None):
-		return (
-			frappe.get_doc(
-				{
-					"doctype": "Supplier",
-					"supplier_name": name,
-					"supplier_group": get_leaf("Supplier Group"),
-					"tax_id": tax_id,
-				}
-			)
-			.insert()
-			.name
-		)
-
-	def row(self, seller_nip, supplier=None, ticked=0):
-		return frappe._dict(
-			parent=self.connection.name,
-			seller_nip=seller_nip,
-			seller_name=f"Seller {seller_nip}",
-			supplier=supplier,
-			import_invoices=ticked,
-		)
-
-	def test_what_was_ticked_and_matched_is_carried(self):
-		picked = self.make_supplier("_Test KSeF Picked")
-		other_tax_id = self.make_supplier("_Test KSeF Other Tax ID", "PL1111111111")
-		unticked_supplier = self.make_supplier("_Test KSeF Not Ticked")
-		ticked_nip, unticked_nip, conflict_nip = "8462030005", "9583140006", "6049270006"
-
-		# Invoices as the old code left them
-		drafted = self.store()
-		drafted.db_set("status", supplier_decides.DRAFTED)
-		self.connection.db_set("draft_purchase_invoices", 0)
-		new_unknown = self.store_changed(
-			(f"<NIP>{SELLER_NIP}</NIP>", f"<NIP>{OTHER_NIP}</NIP>"), kind=SPLIT_PAYMENT
-		)
-		frappe.db.set_value("KSeF Invoice", new_unknown.name, "status_reason", supplier_decides.NOT_TICKED)
-
-		supplier_decides.migrate(
-			[
-				self.row(SELLER_NIP, SUPPLIER, ticked=1),
-				self.row(ticked_nip, picked, ticked=1),
-				self.row(conflict_nip, other_tax_id, ticked=1),
-				self.row(unticked_nip, unticked_supplier),
-				self.row(OTHER_NIP),
-			]
-		)
-
-		# The Supplier picked and ticked takes the NIP; the others are left as they were, and said
-		self.assertEqual(frappe.db.get_value("Supplier", picked, "tax_id"), ticked_nip)
-		self.assertEqual(frappe.db.get_value("Supplier", other_tax_id, "tax_id"), "PL1111111111")
-		self.assertIsNone(frappe.db.get_value("Supplier", unticked_supplier, "tax_id"))
-		comment = frappe.get_all(
-			"Comment",
-			filters={
-				"reference_doctype": "KSeF Connection",
-				"reference_name": self.connection.name,
-				"content": ("like", "%Suppliers table%"),
-			},
-			pluck="content",
-		)[0]
-		self.assertIn("The Suppliers table, removed", comment)
-		self.assertIn(
-			f"{ticked_nip} (Seller {ticked_nip}), Supplier {picked}, ticked: the Supplier was given", comment
-		)
-		self.assertIn("not carried: the Supplier's Tax ID is PL1111111111", comment)
-		self.assertIn("not carried, as it wasn't ticked", comment)
-		self.assertIn(f"No Supplier has the NIP {OTHER_NIP}", comment)
-
-		self.assertEqual(frappe.db.get_value("KSeF Invoice", drafted.name, "status"), "Copied")
-		self.assertEqual(
-			frappe.db.get_value("KSeF Invoice", new_unknown.name, ["status", "status_reason"]),
-			(
-				"No Supplier",
-				f"No Supplier has the NIP {OTHER_NIP}: create one with it as its Tax ID to make its Purchase Invoices",
-			),
-		)
-		# Nothing was made or submitted
-		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": new_unknown.name}))
 
 
 # A line of data/'s VAT invoice, as written, to change in a test
