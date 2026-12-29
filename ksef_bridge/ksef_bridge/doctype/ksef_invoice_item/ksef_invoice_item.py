@@ -20,7 +20,6 @@ class KSeFInvoiceItem(Document):
 		gross_amount: DF.Currency
 		gross_rate: DF.Float
 		gtin: DF.Data | None
-		item: DF.Link | None
 		line_no: DF.Int
 		net_amount: DF.Currency
 		net_rate: DF.Float
