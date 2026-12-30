@@ -7,7 +7,7 @@ import frappe
 from frappe.tests import IntegrationTestCase
 
 from ksef_bridge import pull, purchase_invoice, store
-from ksef_bridge.client import KSeFError, KSeFRateLimited
+from ksef_bridge.client import KSeFAuthenticationError, KSeFError, KSeFRateLimited
 from ksef_bridge.ksef_bridge.doctype.ksef_invoice import ksef_invoice
 from ksef_bridge.pull import WINDOW_DAYS, Limits
 from ksef_bridge.tests.fixtures import (
@@ -391,6 +391,15 @@ class TestPull(PullTestCase):
 		self.client.pages = [page(self.vat)]
 		message = self.run_pull()
 		self.assertIn("600 seconds", message)
+		self.log_error.assert_not_called()
+
+	def test_a_connection_without_a_token_says_so(self):
+		error = KSeFAuthenticationError("The KSeF Connection has no KSeF token")
+		with patch.object(pull.KSeFClient, "from_connection", side_effect=error):
+			message = self.run_pull()
+		self.assertIn("no KSeF token", message)
+		self.connection.reload()
+		self.assertEqual(self.connection.last_pull_message, message)
 		self.log_error.assert_not_called()
 
 	def test_an_expired_token_pulls_nothing(self):

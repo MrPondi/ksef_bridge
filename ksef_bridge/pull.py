@@ -138,7 +138,14 @@ def pull(connection: str) -> str:
 		set_pull_result(doc, message)
 		return message
 
-	puller = Puller(doc, KSeFClient.from_connection(doc))
+	try:
+		client = KSeFClient.from_connection(doc)
+	except KSeFError as error:
+		# No token: a person enters one, so it is said on the connection rather than logged every hour
+		set_pull_result(doc, str(error))
+		return str(error)
+
+	puller = Puller(doc, client)
 	succeeded = False
 	try:
 		puller.run()
