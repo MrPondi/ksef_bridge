@@ -207,7 +207,8 @@ def describe_error(error: Exception, max_length: int = 1000) -> str:
 
 def apply_xml(doc, xml: bytes, company_nip: str, expected_hashes=()) -> list[str]:
 	"""
-	Fill a KSeF Invoice from its XML (which wins over the metadata), and say what is amiss with it
+	Fill a KSeF Invoice from its XML (which wins over the metadata), and say what is amiss with it. Its hash is
+	the one KSeF gave, also when the XML's is another, so that reading it again finds that again.
 	"""
 	parsed = parse_invoice(xml)
 	reasons = []
@@ -227,10 +228,11 @@ def apply_xml(doc, xml: bytes, company_nip: str, expected_hashes=()) -> list[str
 		for row in getattr(parsed, table):
 			doc.append(table, row)
 
-	doc.xml_hash = b64encode(hashlib.sha256(xml).digest()).decode()
+	doc.xml_hash = xml_hash = b64encode(hashlib.sha256(xml).digest()).decode()
 	for expected in filter(None, expected_hashes):
-		if expected != doc.xml_hash:
-			reasons.append(_("The XML's SHA-256 is {0}, but KSeF says {1}").format(doc.xml_hash, expected))
+		if expected != xml_hash:
+			reasons.append(_("The XML's SHA-256 is {0}, but KSeF says {1}").format(xml_hash, expected))
+			doc.xml_hash = expected
 			break
 	if doc.buyer_nip and normalise_nip(doc.buyer_nip) != normalise_nip(company_nip):
 		reasons.append(_("The buyer's NIP is {0}, not the company's").format(doc.buyer_nip))

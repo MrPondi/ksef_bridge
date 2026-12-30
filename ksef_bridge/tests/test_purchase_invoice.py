@@ -607,6 +607,26 @@ class TestMaking(PurchaseInvoiceTestCase):
 		ksef_invoice.restore(invoice.name)
 		self.assertEqual(frappe.db.get_value("KSeF Invoice", invoice.name, "status"), "New")
 
+	def test_an_ignored_invoice_whose_copy_was_cancelled_is_restored_for_a_person(self):
+		make_items(with_supplier_codes=False)
+		invoice = self.store()
+		draft = self.make_by_hand(invoice)
+		frappe.delete_doc("Purchase Invoice", draft.name)
+		ksef_invoice.ignore(invoice.name, "Paid on paper")
+		ksef_invoice.restore(invoice.name)
+		invoice.reload()
+		self.assertEqual(invoice.status, "Needs Review")
+		self.assertIn("Nothing makes it again on its own", invoice.status_reason)
+		purchase_invoice.make_waiting(self.connection.name)
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"ksef_number": invoice.name}))
+
+	def test_a_line_priced_gross_prints_its_gross_value(self):
+		invoice = self.store()
+		line = invoice.items[0]
+		line.net_amount, line.gross_amount = 0, 123.45
+		html = frappe.get_print("KSeF Invoice", invoice.name, "KSeF Invoice", doc=invoice)
+		self.assertIn("123.45", html.replace(",", "."))
+
 	def test_a_submit_erpnext_refuses_makes_none(self):
 		make_items()
 		make_bank_account()

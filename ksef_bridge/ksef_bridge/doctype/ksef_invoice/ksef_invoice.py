@@ -27,6 +27,7 @@ from ksef_bridge.purchase_invoice import (
 	PARTLY_COPIED,
 	RECHECKED,
 	STORING_FAILED,
+	describe_copy_cancelled,
 	get_purchase_invoice_to_link,
 	link_by_hand,
 	may_submit,
@@ -186,13 +187,16 @@ def ignore(name: str, reason: str) -> None:
 @frappe.whitelist(methods=["POST"])
 def restore(name: str) -> None:
 	"""
-	Bring an ignored KSeF Invoice back, as New
+	Bring an ignored KSeF Invoice back: as New, or Needs Review when it had a copy, or its XML has something
+	amiss, as it was before. As New, the connection's button would copy it on its own.
 	"""
 	doc = frappe.get_doc(KSEF_INVOICE, name)
 	doc.check_permission("write")
 	if doc.status != IGNORED:
 		return
-	doc.db_set({"status": NEW, "status_reason": None})
+	doc.status = NEEDS_REVIEW
+	doc.status_reason = describe_copy_cancelled(doc.purchase_invoice) if doc.purchase_invoice else None
+	read_again(doc)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -205,8 +209,16 @@ def parse_again(name: str) -> None:
 	refuse_while_copied(doc)
 	if doc.status == STORING_FAILED:
 		frappe.throw(_("{0} isn't stored in full: Store Again instead").format(name))
+	read_again(doc)
+
+
+def read_again(doc) -> None:
+	"""
+	Fill a KSeF Invoice from its stored XML and save it, with the status what is amiss gives it. The XML is
+	checked against the hash KSeF gave, which `xml_hash` keeps.
+	"""
 	company_nip = frappe.db.get_value(CONNECTION, doc.ksef_connection, "nip")
-	reasons = apply_xml(doc, read_xml(doc), company_nip)
+	reasons = apply_xml(doc, read_xml(doc), company_nip, (doc.xml_hash,))
 	if reasons and doc.status in (NEW, NO_SUPPLIER, NOT_COPIED, PARTLY_COPIED, NEEDS_REVIEW):
 		doc.status, doc.status_reason = NEEDS_REVIEW, "\n".join(reasons)
 	elif doc.status == NEEDS_REVIEW and not doc.purchase_invoice:
