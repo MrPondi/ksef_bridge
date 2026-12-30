@@ -32,6 +32,8 @@ frappe.ui.form.on("Purchase Invoice", {
 							message: __("Submitted: it is as in KSeF"),
 							indicator: "green",
 						});
+					} else {
+						ksef_bridge.show_still_draft(result);
 					}
 				});
 			});

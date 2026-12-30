@@ -626,6 +626,17 @@ class TestMaking(PurchaseInvoiceTestCase):
 		line.net_amount, line.gross_amount = 0, 123.45
 		html = frappe.get_print("KSeF Invoice", invoice.name, "KSeF Invoice", doc=invoice)
 		self.assertIn("123.45", html.replace(",", "."))
+		# Among lines priced net, it is marked
+		self.assertIn("Net value", html)
+		self.assertEqual(html.count("(gross)"), 1)
+
+		for line in invoice.items:
+			line.net_rate, line.gross_rate, line.net_amount, line.gross_amount = 0, 12.3, 0, 123.45
+		html = frappe.get_print("KSeF Invoice", invoice.name, "KSeF Invoice", doc=invoice)
+		self.assertIn("Gross price", html)
+		self.assertIn("Gross value", html)
+		self.assertNotIn("Net value", html)
+		self.assertNotIn("(gross)", html)
 
 	def test_a_submit_erpnext_refuses_makes_none(self):
 		make_items()
@@ -2009,7 +2020,10 @@ class TestRecheck(PurchaseInvoiceTestCase):
 
 	def test_a_draft_re_checked_unchanged_stays_as_it_is(self):
 		invoice, draft = self.draft()
+		comments = self.get_comments(draft.name)
 		ksef_invoice.recheck(invoice.name)
+		# Its reason is the one it was commented with
+		self.assertEqual(self.get_comments(draft.name), comments)
 		again = self.assertPartlyCopied(invoice, LEFT_OUT_LINE_1)
 		self.assertEqual(
 			[(row.item_code, row.qty) for row in again.items],

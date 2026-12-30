@@ -582,13 +582,13 @@ def recheck_lines(
 		# Completed by hand, as the KSeF invoice is: submitted as it is, its lines staff's
 		if others:
 			reason = describe_not_submitted(others)
-			draft.add_comment("Comment", reason)
+			comment_if_new(doc, draft, reason)
 			return doc.status, reason
 		if cstr(draft.remarks) == cstr(doc.status_reason):
 			draft.remarks = None
 		if refused := try_submit(draft):
 			reason = describe_not_submitted([refused])
-			draft.add_comment("Comment", reason)
+			comment_if_new(doc, draft, reason)
 			return doc.status, reason
 		draft.add_comment("Comment", _("Re-checked: it has every line of the KSeF invoice, and is submitted"))
 		return COPIED, None
@@ -619,8 +619,16 @@ def recheck_lines(
 	else:
 		reason = describe_not_submitted(notes)
 	draft.db_set("remarks", reason)
-	draft.add_comment("Comment", reason)
+	comment_if_new(doc, draft, reason)
 	return PARTLY_COPIED, reason
+
+
+def comment_if_new(doc, draft, reason: str) -> None:
+	"""
+	Say on the draft why it stays one, unless the KSeF Invoice gives that reason already: its draft was told then
+	"""
+	if reason != doc.status_reason:
+		draft.add_comment("Comment", reason)
 
 
 def compare_with_ksef(doc, connection, draft) -> list[str]:
