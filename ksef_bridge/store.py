@@ -16,13 +16,19 @@ from base64 import b64encode
 
 import frappe
 from frappe import _
-from frappe.utils import cstr, strip_html
+from frappe.utils import cstr
 
 from ksef_bridge.invoice_xml import parse_invoice
-from ksef_bridge.utils import TRANSIENT_ERRORS, normalise_nip, parse_ksef_datetime, to_system_datetime
+from ksef_bridge.purchase_invoice import NEEDS_REVIEW, NEW, STORING_FAILED, make_on_its_own
+from ksef_bridge.utils import (
+	KSEF_INVOICE,
+	TRANSIENT_ERRORS,
+	error_text,
+	normalise_nip,
+	parse_ksef_datetime,
+	to_system_datetime,
+)
 
-KSEF_INVOICE = "KSeF Invoice"
-STORING_FAILED = "Storing Failed"
 HOOK = "ksef_invoice_stored"
 # KSeF's invoice types in the metadata, as FA(3) names them
 INVOICE_TYPES = {
@@ -61,7 +67,7 @@ def store_again(connection, doc, xml: bytes, ksef_hash: str | None = None):
 
 def fill_and_save(doc, connection, xml: bytes, expected_hashes) -> None:
 	reasons = apply_xml(doc, xml, connection.nip, expected_hashes)
-	doc.status = "Needs Review" if reasons else "New"
+	doc.status = NEEDS_REVIEW if reasons else NEW
 	doc.status_reason = "\n".join(reasons) or None
 	if doc.is_new():
 		doc.insert(ignore_permissions=True)
@@ -71,24 +77,22 @@ def fill_and_save(doc, connection, xml: bytes, expected_hashes) -> None:
 	if not doc.xml_file:
 		attach_xml(doc, xml)
 
-	if doc.status == "New":
-		draft_stored_invoice(doc)
+	if doc.status == NEW:
+		copy_stored_invoice(doc)
 	run_stored_hooks(doc)
 
 
-def draft_stored_invoice(doc) -> None:
+def copy_stored_invoice(doc) -> None:
 	"""
 	Make a newly stored invoice's Purchase Invoice, when its seller is a Supplier. One that fails for a reason
 	nobody foresaw (try_make keeps those it foresaw) is rolled back alone and logged: the invoice stays
 	stored, Needs Review, for a person to make once the cause is fixed. The database failing for a moment is
 	raised: the pull stops, and stores the invoice again next time.
 	"""
-	from ksef_bridge.purchase_invoice import process_stored_invoice
-
-	savepoint = "ksef_process_stored_invoice"
+	savepoint = "ksef_copy_stored_invoice"
 	frappe.db.savepoint(savepoint)
 	try:
-		process_stored_invoice(doc)
+		make_on_its_own(doc)
 	except TRANSIENT_ERRORS:
 		raise
 	except Exception as error:
@@ -102,7 +106,7 @@ def draft_stored_invoice(doc) -> None:
 		doc.reload()
 		doc.db_set(
 			{
-				"status": "Needs Review",
+				"status": NEEDS_REVIEW,
 				"status_reason": _("The Purchase Invoice couldn't be made: {0}").format(
 					describe_error(error)
 				),
@@ -197,10 +201,7 @@ def set_aside_reason(error: Exception) -> str:
 
 
 def describe_error(error: Exception, max_length: int = 1000) -> str:
-	if isinstance(error, frappe.ValidationError):
-		text = strip_html(str(error)) or error.__class__.__name__
-	else:
-		text = repr(error)
+	text = error_text(error) if isinstance(error, frappe.ValidationError) else repr(error)
 	return text if len(text) <= max_length else text[: max_length - 1] + "…"
 
 
@@ -221,13 +222,10 @@ def apply_xml(doc, xml: bytes, company_nip: str, expected_hashes=()) -> list[str
 	doc.update({key: value for key, value in parsed.fields.items() if value not in (None, "")})
 	if parsed.form_code:
 		doc.form_code = parsed.form_code
-	picked = {row.line_no: row.item for row in doc.get("items") or [] if row.item}
 	for table in ("items", "taxes", "extra_data"):
 		doc.set(table, [])
 		for row in getattr(parsed, table):
 			doc.append(table, row)
-	for row in doc.items:
-		row.item = picked.get(row.line_no)
 
 	doc.xml_hash = b64encode(hashlib.sha256(xml).digest()).decode()
 	for expected in filter(None, expected_hashes):

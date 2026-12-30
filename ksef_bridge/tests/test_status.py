@@ -74,11 +74,6 @@ class TestStatus(IntegrationTestCase):
 		self.assertIn("as its Valid To was entered", message)
 		self.assertNotIn("no invoices are pulled", message)
 
-	def test_a_token_whose_expiry_isnt_known_is_an_error(self):
-		self.connection.db_set("token_valid_to", None)
-		self.assertEqual(self.codes(), {"token_expiry_unknown": "error"})
-		self.assertIsNone(self.get_status()["token_days_left"])
-
 	def test_no_token_is_an_error(self):
 		frappe.db.delete("__Auth", {"doctype": "KSeF Connection", "name": self.connection.name})
 		self.connection.db_set("ksef_token", None)
@@ -98,7 +93,7 @@ class TestStatus(IntegrationTestCase):
 		self.assertIn("KSeF refused the authentication", alert["message"])
 
 	def test_no_successful_pull_recorded_yet_isnt_stale(self):
-		# As right after the field came, or the switch went on, on a connection made long ago
+		# As when the switch has just gone on, on a connection made long ago
 		self.connection.db_set("last_successful_pull_on", None)
 		frappe.db.set_value(
 			"KSeF Connection",

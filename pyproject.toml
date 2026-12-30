@@ -9,7 +9,7 @@ readme = "README.md"
 dynamic = ["version"]
 dependencies = [
     # "frappe~=16.0.0" # Installed and managed by bench.
-    # KSeF's client, pinned exactly: it may break things in a minor release (ROADMAP.md). httpx is Frappe's
+    # KSeF's client, pinned exactly: it may break things in a minor release (CLAUDE.md). httpx is Frappe's
     "ksef2==1.4.0",
 ]
 
@@ -20,14 +20,6 @@ erpnext = ">=16.0.0,<17.0.0"
 [build-system]
 requires = ["flit_core >=3.4,<4"]
 build-backend = "flit_core.buildapi"
-
-# These dependencies are only installed when developer mode is enabled
-[tool.bench.dev-dependencies]
-# package_name = "~=1.1.0"
-
-# These apt dependencies will be installed from Ubuntu repositories when you host your app on Frappe Cloud
-[tool.frappe-cloud]
-apt-dependencies = []
 
 [tool.ruff]
 line-length = 110

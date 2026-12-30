@@ -21,33 +21,19 @@ frappe.ui.form.on("Purchase Invoice", {
 		}
 		if (ksef.recheck) {
 			frm.add_custom_button(__("Re-check"), () => {
-				const recheck = () =>
-					frappe
-						.call({
-							method: "ksef_bridge.ksef_bridge.doctype.ksef_invoice.ksef_invoice.recheck",
-							args: { name: ksef.name },
-							freeze: true,
-						})
-						.then(({ message }) => {
-							frm.reload_doc();
-							if (message.docstatus === 1) {
-								frappe.show_alert({
-									message: __("Submitted: it is as in KSeF"),
-									indicator: "green",
-								});
-							}
-						});
-				// Its lines, VAT rows and links may be copied again from the KSeF invoice, in place of those here
 				if (frm.is_dirty()) {
 					frappe.msgprint(__("Save or discard your changes first"));
-				} else {
-					frappe.confirm(
-						__(
-							"Re-check this draft against the KSeF invoice? If it matches the KSeF invoice line by line, it is submitted as it is. Otherwise its lines and its VAT rows are copied again from the KSeF invoice, with the Items as they are now: whatever was changed by hand in them, links to Purchase Receipts and Purchase Orders included, is replaced."
-						),
-						recheck
-					);
+					return;
 				}
+				ksef_bridge.recheck(ksef.name).then((result) => {
+					frm.reload_doc();
+					if (result.docstatus === 1) {
+						frappe.show_alert({
+							message: __("Submitted: it is as in KSeF"),
+							indicator: "green",
+						});
+					}
+				});
 			});
 		}
 	},

@@ -40,10 +40,9 @@ from frappe.utils import cstr
 from ksef2.raw import spec
 from pydantic import ValidationError
 
-from ksef_bridge.utils import integrations_live, integrations_off_message
+from ksef_bridge.utils import CONNECTION, integrations_live, integrations_off_message
 
 SERVICE = "KSeF"
-CONNECTION = "KSeF Connection"
 # Never TEST: shared with every integrator, and not supported (CLAUDE.md)
 ENVIRONMENTS = {
 	"DEMO": ksef2.Environment.DEMO,
@@ -75,10 +74,9 @@ class KSeFError(Exception):
 	KSeF couldn't be asked, or turned the request down
 	"""
 
-	def __init__(self, message: str, status_code: int | None = None, codes: tuple = ()):
+	def __init__(self, message: str, status_code: int | None = None):
 		super().__init__(message)
 		self.status_code = status_code
-		self.codes = codes
 
 
 class KSeFAuthenticationError(KSeFError):
@@ -97,10 +95,6 @@ class KSeFRateLimited(KSeFError):
 	"""
 	KSeF asked to wait longer than a run waits
 	"""
-
-	def __init__(self, message: str, retry_after: float | None = None):
-		super().__init__(message, 429)
-		self.retry_after = retry_after
 
 
 class KSeFClient:
@@ -142,13 +136,9 @@ class KSeFClient:
 	@classmethod
 	def from_connection(cls, connection) -> Self:
 		"""
-		A client with a KSeF Connection's settings, of its saved token unless the form sends a new one
+		A client with a KSeF Connection's settings and its token
 		"""
-		if isinstance(connection, str):
-			connection = frappe.get_doc(CONNECTION, connection)
-		token = connection.ksef_token
-		if not token or set(token) == {"*"}:
-			token = connection.get_password("ksef_token", raise_exception=False)
+		token = connection.get_password("ksef_token", raise_exception=False)
 		if not token:
 			raise KSeFAuthenticationError(
 				_("The KSeF Connection {0} has no KSeF token").format(connection.name)
@@ -158,7 +148,7 @@ class KSeFClient:
 			connection.nip,
 			token,
 			connection.log_all_requests,
-			connection.name if not connection.is_new() else None,
+			connection.name,
 		)
 
 	# What the pull asks
@@ -399,12 +389,12 @@ def ksef_errors():
 			_("KSeF asks to wait {0} seconds before asking again").format(
 				int(error.retry_after) if error.retry_after is not None else "?"
 			),
-			error.retry_after,
+			429,
 		) from error
 	except (ksef2.KSeFAuthError, ksef2.KSeFPermissionDeniedError) as error:
-		raise KSeFAuthenticationError(describe(error), error.status_code, codes(error)) from error
+		raise KSeFAuthenticationError(describe(error), error.status_code) from error
 	except ksef2.KSeFApiError as error:
-		raise KSeFError(describe(error), error.status_code, codes(error)) from error
+		raise KSeFError(describe(error), error.status_code) from error
 	except ksef2.KSeFTransportError as error:
 		raise KSeFError(
 			_("KSeF couldn't be reached: {0}").format(error.cause_message or error.cause_type or error)
@@ -424,10 +414,6 @@ def describe(error: ksef2.KSeFApiError) -> str:
 	"""
 	lines = [line.strip() for line in str(error).splitlines()]
 	return " ".join(line for line in lines if line and not line.startswith(("Hint:", "Trace ID:")))
-
-
-def codes(error: ksef2.KSeFApiError) -> tuple:
-	return (error.ksef_code,) if error.ksef_code is not None else ()
 
 
 def as_dict(model) -> dict:

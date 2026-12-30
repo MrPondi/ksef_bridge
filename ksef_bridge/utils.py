@@ -1,6 +1,6 @@
 """
 Small helpers shared by the app: whether the site may call outside services, NIPs, KSeF's moments in time,
-and the database errors that pass
+errors as said to a person, and the database errors that pass
 """
 
 import logging
@@ -10,8 +10,10 @@ from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
-from frappe.utils import cint, cstr, get_system_timezone
+from frappe.utils import cint, cstr, get_system_timezone, strip_html
 
+KSEF_INVOICE = "KSeF Invoice"
+CONNECTION = "KSeF Connection"
 # The site config's switch every app of the bench checks before it calls an outside service
 INTEGRATIONS_LIVE = "integrations_live"
 
@@ -156,6 +158,13 @@ def to_ksef_datetime(moment: datetime) -> str:
 	An aware datetime as KSeF takes it: ISO 8601 in UTC, with milliseconds
 	"""
 	return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def error_text(error: Exception) -> str:
+	"""
+	What an error raised for a person says, without its HTML
+	"""
+	return strip_html(str(error)) or error.__class__.__name__
 
 
 # The database failing for a moment (a deadlock, a lock waited for too long): never taken for the invoice's

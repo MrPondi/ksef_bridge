@@ -1,8 +1,8 @@
 """
-The VAT white list (Wykaz podatników VAT, https://wykazpodatnikowvat.mf.gov.pl): whether a bank account is one a VAT payer
-registered. Free, without a key. A payment over 15,000 zł to an account off the list loses its tax deduction,
-so an invoice's account is checked before it is paid. Never asked from a site whose site config doesn't set
-`integrations_live`.
+The VAT white list (Wykaz podatników VAT, https://wykazpodatnikowvat.mf.gov.pl): whether a bank account is one
+a VAT payer registered. Free, without a key. A payment over 15,000 zł to an account off the list loses its tax
+deduction, so an invoice's account is checked before it is paid. Never asked from a site whose site config
+doesn't set `integrations_live`.
 """
 
 import re

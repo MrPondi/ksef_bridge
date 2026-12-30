@@ -35,10 +35,9 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, now_datetime, today
 
-from ksef_bridge.client import KSeFAuthenticationError, KSeFClient, KSeFError, KSeFRateLimited
+from ksef_bridge.client import SERVICE, KSeFAuthenticationError, KSeFClient, KSeFError, KSeFRateLimited
+from ksef_bridge.purchase_invoice import STORING_FAILED
 from ksef_bridge.store import (
-	KSEF_INVOICE,
-	STORING_FAILED,
 	describe_error,
 	read_xml,
 	set_aside,
@@ -47,6 +46,8 @@ from ksef_bridge.store import (
 	store_invoice,
 )
 from ksef_bridge.utils import (
+	CONNECTION,
+	KSEF_INVOICE,
 	TRANSIENT_ERRORS,
 	from_system_datetime,
 	integrations_live,
@@ -57,8 +58,6 @@ from ksef_bridge.utils import (
 	to_system_datetime,
 )
 
-CONNECTION = "KSeF Connection"
-SERVICE = "KSeF"
 WINDOW_DAYS = 90
 PAGE_SIZE = 250
 JOB_TIMEOUT = 1800
@@ -74,16 +73,13 @@ EVERY_INVOICE_STATUSES = (401, 403, 408, 429, 502, 503, 504)
 class Limits:
 	queries_per_hour: int
 	downloads_per_hour: int
-	# Seconds between two requests of a kind, to keep under the per-minute limit (16 on PROD)
+	# Seconds between two requests of a kind, to keep under the per-minute limit (16)
 	interval: float
 	downloads_per_run: int
 
 
-# Under KSeF's own: 20 queries and 64 downloads an hour on PROD and DEMO
-LIMITS = {
-	"PROD": Limits(18, 60, 4.0, 50),
-	"DEMO": Limits(18, 60, 4.0, 50),
-}
+# Under KSeF's own: 20 queries and 64 downloads an hour, on DEMO as on PROD
+LIMITS = Limits(queries_per_hour=18, downloads_per_hour=60, interval=4.0, downloads_per_run=50)
 
 
 class BudgetSpent(Exception):
@@ -200,8 +196,7 @@ def take(connection, kind: str) -> None:
 	Spend one request of the hour's budget of a kind (queries, downloads) for the connection's environment and
 	NIP, after the interval since the last one
 	"""
-	limits = LIMITS[connection.environment]
-	per_hour = {"queries": limits.queries_per_hour, "downloads": limits.downloads_per_hour}[kind]
+	per_hour = {"queries": LIMITS.queries_per_hour, "downloads": LIMITS.downloads_per_hour}[kind]
 	key = f"ksef_bridge:budget:{connection.environment}:{connection.nip}:{kind}"
 	now = time()
 	used = [moment for moment in frappe.cache.get_value(key) or [] if moment > now - 3600]
@@ -209,8 +204,8 @@ def take(connection, kind: str) -> None:
 		raise BudgetSpent(
 			_("This hour's {0} {1} to KSeF are spent: the next run carries on").format(per_hour, _(kind))
 		)
-	if used and now - used[-1] < limits.interval:
-		sleep(limits.interval - (now - used[-1]))
+	if used and now - used[-1] < LIMITS.interval:
+		sleep(LIMITS.interval - (now - used[-1]))
 	used.append(time())
 	frappe.cache.set_value(key, used, expires_in_sec=3600)
 
@@ -260,7 +255,6 @@ class Puller:
 	def __init__(self, connection, client: KSeFClient):
 		self.connection = connection
 		self.client = client
-		self.limits = LIMITS[connection.environment]
 		self.stored = 0
 		self.downloads = 0
 		# The KSeF numbers this run set aside, and those set aside before that still couldn't be stored
@@ -449,7 +443,7 @@ class Puller:
 		self.set_aside.append(ksef_number)
 
 	def count_download(self) -> None:
-		if self.downloads >= self.limits.downloads_per_run:
+		if self.downloads >= LIMITS.downloads_per_run:
 			raise BudgetSpent(_("{0} invoices are the most one run downloads").format(self.downloads))
 		self.downloads += 1
 

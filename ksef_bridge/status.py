@@ -1,19 +1,19 @@
 """
 What needs someone about each KSeF Connection, for a workspace to show (prestige_garden's), and for the
-connection's form: the KSeF token about to expire or expired, its expiry unknown, no pull succeeding for a
-while, the site's integrations off. Nothing is emailed or notified from here: the workspace asks.
+connection's form: the KSeF token about to expire or expired, no pull succeeding for a while, the site's
+integrations off. Nothing is emailed or notified from here: the workspace asks.
 
 `get_status` (whitelisted) gives, for each KSeF Connection the user may read:
 
 - `connection`, `company`, `environment`, `enabled`;
 - `status`: "OK", "Warning", "Error" (the worst of its alerts), or "Disabled" (no alerts then);
 - `alerts`: a list of `{"level": "error" | "warning" | "info", "code": ..., "message": ...}`, the worst
-  first, the codes being `integrations_off`, `no_token`, `token_expiry_unknown`, `token_expired`,
-  `token_expiring` (a warning from TOKEN_WARNING_DAYS before the token's last day, an error from
-  TOKEN_URGENT_DAYS), `pull_stale` (no pull has succeeded for PULL_STALE_HOURS since the last one recorded),
-  `purchase_invoices_not_prod` (a warning: Make Purchase Invoices ticked on a connection that isn't PROD, on a
-  site not in developer mode, so it makes none, and can't be saved until it is unticked) and `pull_not_recorded` (info: no successful pull recorded yet, as right after the field came, or the switch
-  went on; it says nothing of the status);
+  first, the codes being `integrations_off`, `no_token`, `token_expired`, `token_expiring` (a warning from
+  TOKEN_WARNING_DAYS before the token's last day, an error from TOKEN_URGENT_DAYS), `pull_stale` (no pull has
+  succeeded for PULL_STALE_HOURS since the last one recorded), `purchase_invoices_not_prod` (a warning: Make
+  Purchase Invoices ticked on a connection that isn't PROD, on a site not in developer mode, so it makes none,
+  and can't be saved until it is unticked) and `pull_not_recorded` (info: no successful pull recorded yet, as on
+  a new connection; it says nothing of the status);
 - `token_valid_to`, `token_days_left`, `last_pull_on`, `last_successful_pull_on`, `last_pull_message`, and
   `integrations_live` (the site's).
 
@@ -28,9 +28,8 @@ from frappe import _
 from frappe.utils import date_diff, get_datetime, now_datetime, today
 
 from ksef_bridge.purchase_invoice import may_make_purchase_invoices
-from ksef_bridge.utils import integrations_live
+from ksef_bridge.utils import CONNECTION, KSEF_INVOICE, integrations_live
 
-CONNECTION = "KSeF Connection"
 # Days before the token's last day from which it is a warning, and an error
 TOKEN_WARNING_DAYS = 14
 TOKEN_URGENT_DAYS = 3
@@ -48,7 +47,7 @@ FIELDS = (
 	"last_pull_on",
 	"last_successful_pull_on",
 	"last_pull_message",
-	"draft_purchase_invoices",
+	"make_purchase_invoices",
 )
 LEVELS = {"warning": "Warning", "error": "Error"}
 # The order of the alerts, the worst first: info says nothing of the status
@@ -110,15 +109,6 @@ def get_alerts(connection) -> list[dict]:
 
 	if not connection.ksef_token:
 		alert("error", "no_token", _("No KSeF token: paste one, made in the KSeF portal, to pull invoices"))
-	elif not connection.token_valid_to:
-		alert(
-			"error",
-			"token_expiry_unknown",
-			_(
-				"The KSeF token's expiry isn't known: enter its Valid To, as the KSeF portal shows it, so you are "
-				"warned before it expires"
-			),
-		)
 	else:
 		valid_to = frappe.format(connection.token_valid_to, "Date")
 		days = date_diff(connection.token_valid_to, today())
@@ -147,9 +137,9 @@ def get_alerts(connection) -> list[dict]:
 				).format(valid_to, days),
 			)
 
-	if connection.draft_purchase_invoices and not may_make_purchase_invoices(connection.environment):
-		# Ticked before the rule came, or on a site that was in developer mode: nothing says why its invoices
-		# stay New, and the connection can't be saved (a new token pasted) until it is unticked
+	if connection.make_purchase_invoices and not may_make_purchase_invoices(connection.environment):
+		# Ticked while the site was in developer mode: nothing else says why its invoices stay New, and the
+		# connection can't be saved (a new token pasted) until it is unticked
 		alert(
 			"warning",
 			"purchase_invoices_not_prod",
@@ -163,7 +153,7 @@ def get_alerts(connection) -> list[dict]:
 	if live:
 		since = connection.last_successful_pull_on
 		if not since:
-			# Never stale before one is recorded: right after the field came, or the switch went on
+			# Never stale before one is recorded: a new connection, or the switch just on
 			alert("info", "pull_not_recorded", _("No successful pull from KSeF recorded yet"))
 		elif get_datetime(since) < now_datetime() - timedelta(hours=PULL_STALE_HOURS):
 			message = _("No pull from KSeF has succeeded since {0}").format(frappe.format(since, "Datetime"))
@@ -214,12 +204,12 @@ def get_draft_purchase_invoices(company: str | None = None) -> dict:
 		{
 			invoice.name: invoice
 			for invoice in frappe.get_list(
-				"KSeF Invoice",
+				KSEF_INVOICE,
 				filters={"name": ("in", [draft.ksef_number for draft in drafts])},
 				fields=["name", "status", "invoice_number", "issue_date", "grand_total"],
 			)
 		}
-		if frappe.has_permission("KSeF Invoice", "read")
+		if frappe.has_permission(KSEF_INVOICE, "read")
 		else {}
 	)
 	rows = []
