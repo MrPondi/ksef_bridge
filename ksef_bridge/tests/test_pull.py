@@ -470,6 +470,15 @@ class TestStore(PullTestCase):
 		invoice = store.store_invoice(self.connection, meta, read_xml(VAT))
 		self.assertEqual(invoice.status, "Needs Review")
 		self.assertIn("SHA-256", invoice.status_reason)
+		# Read again, it still isn't, nor once it was ignored
+		ksef_invoice.parse_again(invoice.name)
+		invoice.reload()
+		self.assertEqual((invoice.status, invoice.xml_hash), ("Needs Review", "something else"))
+		ksef_invoice.ignore(invoice.name, "A test")
+		ksef_invoice.restore(invoice.name)
+		invoice.reload()
+		self.assertEqual(invoice.status, "Needs Review")
+		self.assertIn("SHA-256", invoice.status_reason)
 
 	def test_an_invoice_that_cant_be_read_is_stored_for_review(self):
 		meta = read_metadata(VAT, invoiceHash=None)
