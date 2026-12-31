@@ -26,13 +26,7 @@ frappe.ui.form.on("KSeF Invoice", {
 								indicator: "green",
 							});
 						} else {
-							frappe.msgprint({
-								title: __("Still a draft"),
-								message: frappe.utils
-									.escape_html(result.reason || "")
-									.replace(/\n/g, "<br>"),
-								indicator: "orange",
-							});
+							ksef_bridge.show_still_draft(result);
 						}
 						frm.reload_doc();
 					})
@@ -40,10 +34,18 @@ frappe.ui.form.on("KSeF Invoice", {
 			}
 		} else if (frm.doc.status === "No Supplier") {
 			frm.add_custom_button(__("Create Supplier"), () =>
-				frappe.new_doc("Supplier", {
-					supplier_name: frm.doc.seller_name,
-					tax_id: frm.doc.seller_nip,
-				})
+				// The name is set afterwards: new_doc leaves out a no-copy field. On the quick entry dialog, or
+				// on the new document when the full form opens
+				frappe.new_doc("Supplier", { tax_id: frm.doc.seller_nip }, (target) =>
+					target.set_value
+						? target.set_value("supplier_name", frm.doc.seller_name)
+						: frappe.model.set_value(
+								target.doctype,
+								target.name,
+								"supplier_name",
+								frm.doc.seller_name
+						  )
+				)
 			);
 		} else if (stored) {
 			const label = frm.doc.purchase_invoice

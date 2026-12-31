@@ -21,3 +21,11 @@ ksef_bridge.recheck = (name) =>
 			})
 		)
 		.then(({ message }) => message);
+
+// Why a re-checked draft wasn't submitted
+ksef_bridge.show_still_draft = (result) =>
+	frappe.msgprint({
+		title: __("Still a draft"),
+		message: frappe.utils.escape_html(result.reason || "").replace(/\n/g, "<br>"),
+		indicator: "orange",
+	});
