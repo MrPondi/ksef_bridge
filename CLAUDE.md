@@ -14,7 +14,7 @@ The repo root is the app dir; the Python package is the nested `ksef_bridge/`, a
 
 The bench is the frappe_docker devcontainer: edit and use git on the host, run bench only in the container (`docker exec -u frappe -w /workspace/development/frappe-bench frappe_docker_devcontainer-frappe-1 bash -lc '<bench command>'`; start it with `/home/dev/workspace/frappe_docker/development/start-frappe.sh`). The app's branch is `version-16`.
 
-**`development.localhost` is production for now:** never migrate it, run tests on it or write to it from a task (read-only queries are fine); the owner pulls and migrates. Test on a throwaway site, without touching the bench's `apps/ksef_bridge`, which other work uses at the same time:
+`development.localhost` is a test site, not production: it may be migrated and written to. Run the tests on a throwaway site all the same, without touching the bench's `apps/ksef_bridge`, which other work uses at the same time:
 
 - copy the branch's app dir, without `.git`, under `/workspace` (say `/workspace/development/.ksef_wt`), and run bench with `docker exec -e PYTHONPATH=/workspace/development/.ksef_wt`, which imports the copy before the installed app;
 - `bench new-site <name>.localhost --mariadb-root-password 123 --admin-password admin --install-app erpnext --install-app ksef_bridge`, then, with `--site`, `set-config allow_tests true`, `scheduler disable` and `execute ksef_bridge.tests.fixtures.setup_site`;
@@ -24,7 +24,7 @@ The bench is the frappe_docker devcontainer: edit and use git on the host, run b
 
 ```bash
 bench --site <site> migrate                       # after doctype JSON or custom field changes
-bench --site <site> run-tests --app ksef_bridge   # a throwaway site, never development.localhost
+bench --site <site> run-tests --app ksef_bridge   # on a throwaway site
 bench --site <site> run-tests --app ksef_bridge --module ksef_bridge.tests.test_pull
 bench build --app ksef_bridge
 pre-commit run --all-files                        # in the app dir, on the host; `git add` new files first
@@ -102,3 +102,7 @@ The module docstrings hold the full rules: read a module's before changing it.
 - `IntegrationTestCase` rolls back once a test class is done, not after each test. Never import `erpnext.tests.utils`: it commits ERPNext's whole set of test records.
 - **A test module inside a doctype's folder needs `IGNORE_TEST_RECORD_DEPENDENCIES`** (as `test_ksef_connection.py` has), else Frappe makes and commits ERPNext's test records for the doctype's links, System Settings included. Put tests in `ksef_bridge/tests/` where you can.
 - Don't hand-edit a doctype's `DF` types block: export it with `TypeExporter(frappe.get_doc("DocType", name)).export_types()` (`frappe.types.exporter`), then let ruff format it.
+
+## Shared notes
+
+Rules shared by every app of this bench (new sites, live tests) are in `/home/dev/workspace/frappe_docker/development/CLAUDE.md`. A worktree doesn't load them by itself: read that file before starting.
